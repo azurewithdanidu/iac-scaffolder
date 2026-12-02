@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  distDir: process.env.NODE_ENV === 'development' ? '.next-dev' : '.next',
   typescript: {
     ignoreBuildErrors: false,
   },
@@ -10,7 +11,7 @@ const nextConfig = {
   optimizeFonts: true,
   // Azure App Service specific configuration
   experimental: {
-    serverComponentsExternalPackages: [],
+    serverComponentsExternalPackages: ['better-sqlite3'],
   },
   // Build cache for faster Azure builds
   generateBuildId: async () => {

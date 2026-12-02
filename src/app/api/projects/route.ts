@@ -1,0 +1,15 @@
+import { getAuthOptions, getCurrentIdentity } from '@/lib/auth'
+import { createProjectHandlers } from '@/lib/project-api'
+import { getProjectStore } from '@/lib/project-store'
+
+export const dynamic = 'force-dynamic'
+
+const handlers = createProjectHandlers({
+  configured: () => getAuthOptions() !== null,
+  identity: getCurrentIdentity,
+  store: getProjectStore,
+  origin: () => process.env.NEXTAUTH_URL ? new URL(process.env.NEXTAUTH_URL).origin : undefined,
+})
+
+export const GET = handlers.GET
+export const POST = handlers.POST

@@ -5,8 +5,8 @@ import { ThemeProvider } from '@/components/theme-provider'
 const inter = Inter({ subsets: ['latin'] })
 
 export const metadata = {
-  title: 'CloudBlueprint - Azure IaC Generator',
-  description: 'Generate Azure Infrastructure as Code repositories with best practices',
+  title: 'CloudBlueprint',
+  description: 'Manage your projects in CloudBlueprint.',
 }
 
 export default function RootLayout({
