@@ -239,6 +239,7 @@ test('GitHub IaC API enforces access, safe paths and saves canvas groups through
   const commits: Array<{ branch: string; files: Map<string, string>; parent: string }> = []
   let pendingTree: Map<string, string> | null = null
   let readmeWrites = 0
+  const deleted: string[] = []
   const fetchGitHub: typeof fetch = async (input, init) => {
     const url = new URL(String(input))
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
@@ -276,11 +277,15 @@ test('GitHub IaC API enforces access, safe paths and saves canvas groups through
       })
     }
     if (url.pathname === '/repos/example/repo/contents/.cloudblueprint/README.md') {
-      assert.equal(init?.method, 'PUT')
-      assert.equal(emptyRepository, true)
-      emptyRepository = false
       readmeWrites++
       return Response.json({ content: { path: '.cloudblueprint/README.md', sha: '7'.repeat(40) } }, { status: 201 })
+    }
+    if (url.pathname.startsWith('/repos/example/repo/git/refs/heads/') && init?.method === 'DELETE') {
+      const removed = decodeURIComponent(url.pathname.slice('/repos/example/repo/git/refs/heads/'.length))
+      deleted.push(removed)
+      const index = commits.findIndex(item => item.branch === removed)
+      if (index >= 0) commits.splice(index, 1)
+      return new Response(null, { status: 204 })
     }
     if (url.pathname === '/repos/example/repo/git/trees' && init?.method === 'POST') {
       assert.equal(body.base_tree, 'b'.repeat(40))
@@ -352,7 +357,7 @@ test('GitHub IaC API enforces access, safe paths and saves canvas groups through
 
     const listing = await get()
     assert.deepEqual(await listing.json(), {
-      groups: [{ path: 'infra/main.bicep', sha: initialSha }], repository: 'example/repo', repositoryId: 24, installationId: 12, branch: 'feature/iac',
+      groups: [{ path: 'infra/main.bicep', sha: initialSha }], empty: false, repository: 'example/repo', repositoryId: 24, installationId: 12, branch: 'feature/iac',
     })
     const loaded = await (await get(project.id, 'infra/main.bicep')).json()
     assert.equal(loaded.canvas, null)
@@ -381,7 +386,8 @@ test('GitHub IaC API enforces access, safe paths and saves canvas groups through
     const result = await saved.json()
     assert.equal(result.pullRequestUrl, 'https://github.com/example/repo/pull/7')
     assert.match(result.branch, /^cloudblueprint\/infra-\d{14}-[a-f0-9]{4}$/)
-    assert.equal(result.compareUrl, `https://github.com/example/repo/compare/feature%2Fiac...${encodeURIComponent(result.branch)}?expand=1`)
+    assert.equal(result.pullRequestNumber, 7)
+    assert.equal(result.compareUrl, undefined)
     const commit = commits[0]
     assert.equal(commit.branch, result.branch)
     const generated = generateBicep(design).content
@@ -396,21 +402,25 @@ test('GitHub IaC API enforces access, safe paths and saves canvas groups through
     assert.equal(withCanvas.canvas.sha, canvasFileSha)
     assert.equal((await put({ projectId: project.id, path: 'infra/main.bicep', bicepSha: initialSha })).status, 409)
     pullsAllowed = false
-    const fallback = await (await put({ projectId: project.id, path: 'infra/main.bicep', bicepSha: initialSha, canvasSha: canvasFileSha })).json()
-    assert.equal(fallback.pullRequestUrl, null)
-    assert.match(fallback.compareUrl, /\/compare\/feature%2Fiac\.\.\.cloudblueprint%2Finfra-/)
+    const blocked = await put({ projectId: project.id, path: 'infra/main.bicep', bicepSha: initialSha, canvasSha: canvasFileSha })
+    assert.equal(blocked.status, 502)
+    const blockedBody = await blocked.json()
+    assert.equal(blockedBody.code, 'pull-request-failed')
+    assert.match(blockedBody.error, /nothing was saved/)
+    assert.equal(deleted.length, 1)
+    assert.match(deleted[0], /^cloudblueprint\/infra-/)
     pullsAllowed = true
-    assert.equal(commits.length, 2)
+    assert.equal(commits.length, 1)
 
     emptyRepository = true
-    assert.deepEqual(await (await get()).json(), { groups: [], repository: 'example/repo', repositoryId: 24, installationId: 12, branch: 'feature/iac' })
+    assert.deepEqual(await (await get()).json(), { groups: [], empty: true, repository: 'example/repo', repositoryId: 24, installationId: 12, branch: 'feature/iac' })
     assert.equal((await get(project.id, 'main.bicep')).status, 404)
     assert.equal((await put({ projectId: project.id, path: 'main.bicep', bicepSha: initialSha })).status, 409)
-    assert.equal(readmeWrites, 0)
     const first = await put({ projectId: project.id, path: 'main.bicep' })
-    assert.equal(first.status, 200)
-    assert.equal(readmeWrites, 1)
-    assert.match((await first.json()).branch, /^cloudblueprint\/root-/)
+    assert.equal(first.status, 409)
+    assert.equal((await first.json()).code, 'repository-empty')
+    assert.equal(readmeWrites, 0)
+    emptyRepository = false
 
     for (const error of [
       { status: 409, body: { message: 'Not empty' } },
@@ -422,7 +432,7 @@ test('GitHub IaC API enforces access, safe paths and saves canvas groups through
       assert.notEqual((await put({ projectId: project.id, path: 'another/main.bicep' })).status, 200)
     }
     commitError = null
-    assert.equal(commits.length, 3)
+    assert.equal(commits.length, 1)
 
     truncated = true
     assert.equal((await get()).status, 502)
@@ -451,7 +461,7 @@ test('GitHub IaC API enforces access, safe paths and saves canvas groups through
     assert.equal((await changed.json()).code, 'github-not-connected')
     store.disconnect('alice')
     assert.equal((await (await get()).json()).code, 'github-not-connected')
-    assert.equal(commits.length, 3)
+    assert.equal(commits.length, 1)
   } finally {
     store.close()
     projects.close()

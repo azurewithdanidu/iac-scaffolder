@@ -26,6 +26,12 @@ const iacWriteSchema = z.object({
   installationId: z.number().int().positive().safe(),
   branch: z.string().min(1).max(1024),
 }).strict()
+const pullDecisionSchema = z.object({
+  projectId: z.string().uuid(),
+  number: z.number().int().positive().safe(),
+  action: z.enum(['merge', 'reject']),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
+}).strict()
 const maxIacFileBytes = 1024 * 1024
 
 function validIacPath(path: string): boolean {
@@ -80,10 +86,12 @@ function validatePathAncestors(entries: Map<string, { type: string; mode: string
 }
 
 export function createGitHubHandlers(dependencies: {
-  identity: () => Promise<{ id: string } | null>
+  identity: () => Promise<{ id: string; name?: string | null } | null>
   config: () => GitHubConfig | null
   store: () => GitHubStore
   client: (token: string) => GitHubClient
+  // Present when the GitHub App's ID and private key are configured; project members then act through installation tokens.
+  installationClient?: (installationId: number, repositoryName: string) => Promise<GitHubClient | null>
 }) {
   function fail(error: unknown) {
     if (error instanceof GitHubApiError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status })
@@ -106,22 +114,36 @@ export function createGitHubHandlers(dependencies: {
     return { connection, client, githubUser }
   }
 
-  async function linkedRepository(userId: string, projectId: string, config: GitHubConfig) {
+  async function linkedRepository(userId: string, projectId: string, config: GitHubConfig, need: 'member' | 'admin' = 'member') {
     const store = dependencies.store()
-    if (!store.projectExists(userId, projectId)) {
-      return { response: NextResponse.json({ error: 'Project not found.' }, { status: 404 }) }
+    const role = store.projectRole(userId, projectId)
+    if (!role) return { response: NextResponse.json({ error: 'Project not found.' }, { status: 404 }) }
+    if (need === 'admin' && role !== 'admin') {
+      return { response: NextResponse.json({ error: 'Only project admins can do this.', code: 'admin-required' }, { status: 403 }) }
+    }
+    const link = store.getProjectLink(projectId)
+    if (!link) {
+      return { response: NextResponse.json({ error: 'Link an accessible GitHub repository to this project first.', code: 'repository-not-linked' }, { status: 409 }) }
+    }
+    const unavailable = { response: NextResponse.json({ error: 'The linked repository is unavailable or access has been revoked.', code: 'repository-unavailable' }, { status: 403 }) }
+    const appClient = dependencies.installationClient ? await dependencies.installationClient(link.installationId, link.fullName.split('/')[1]) : null
+    if (appClient) {
+      const client = appClient
+      const repository = (await client.installationRepositories(link.installationId)).find(item => item.id === link.id)
+      if (!repository || repository.fullName !== link.fullName) return unavailable
+      return { client, repository, role }
+    }
+    if (link.userId !== userId) {
+      return { response: NextResponse.json({ error: 'An administrator must add the GitHub App ID and private key before other project members can use the repository.', code: 'github-app-key-missing' }, { status: 409 }) }
     }
     const { connection, client } = await verifiedConnection(userId, config)
-    const link = store.getLink(userId, projectId)
-    if (!link || link.githubId !== connection.githubId) {
+    if (link.githubId !== connection.githubId) {
       return { response: NextResponse.json({ error: 'Link an accessible GitHub repository to this project first.', code: 'repository-not-linked' }, { status: 409 }) }
     }
     const repositories = await client.repositories()
     const repository = repositories.find(item => item.id === link.id && item.installationId === link.installationId)
-    if (!repository || repository.fullName !== link.fullName) {
-      return { response: NextResponse.json({ error: 'The linked repository is unavailable or access has been revoked.', code: 'repository-unavailable' }, { status: 403 }) }
-    }
-    return { client, repository }
+    if (!repository || repository.fullName !== link.fullName) return unavailable
+    return { client, repository, role }
   }
 
   return {
@@ -169,7 +191,9 @@ export function createGitHubHandlers(dependencies: {
         const projectId = new URL(request.url).searchParams.get('projectId')
         if (!projectId || !z.string().uuid().safeParse(projectId).success) return NextResponse.json({ error: 'Invalid project.' }, { status: 400 })
         const store = dependencies.store()
-        if (!store.projectExists(auth.user.id, projectId)) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        const role = store.projectRole(auth.user.id, projectId)
+        if (!role) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        if (role !== 'admin') return NextResponse.json({ error: 'Only project admins can manage the repository.', code: 'admin-required' }, { status: 403 })
         const { connection, client } = await verifiedConnection(auth.user.id, auth.config)
         const repositories = await client.repositories()
         const link = store.getLink(auth.user.id, projectId)
@@ -194,7 +218,9 @@ export function createGitHubHandlers(dependencies: {
         if (!parsed.success) return NextResponse.json({ error: 'Invalid repository selection.' }, { status: 400 })
         const { projectId, installationId, repositoryId } = parsed.data
         const store = dependencies.store()
-        if (!store.projectExists(auth.user.id, projectId)) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        const role = store.projectRole(auth.user.id, projectId)
+        if (!role) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        if (role !== 'admin') return NextResponse.json({ error: 'Only project admins can manage the repository.', code: 'admin-required' }, { status: 403 })
         const { connection, client } = await verifiedConnection(auth.user.id, auth.config)
         const repositories = await client.repositories()
         const repository = repositories.find(item => item.id === repositoryId && item.installationId === installationId)
@@ -215,10 +241,73 @@ export function createGitHubHandlers(dependencies: {
         try { body = await request.json() } catch { return NextResponse.json({ error: 'Invalid request.' }, { status: 400 }) }
         const parsed = createRepositorySchema.safeParse(body)
         if (!parsed.success) return NextResponse.json({ error: 'Enter a valid repository name of up to 100 letters, numbers, periods, underscores, or hyphens.' }, { status: 400 })
-        if (!dependencies.store().projectExists(auth.user.id, parsed.data.projectId)) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        const createRole = dependencies.store().projectRole(auth.user.id, parsed.data.projectId)
+        if (!createRole) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        if (createRole !== 'admin') return NextResponse.json({ error: 'Only project admins can manage the repository.', code: 'admin-required' }, { status: 403 })
         const { client, githubUser } = await verifiedConnection(auth.user.id, auth.config)
         const repository = await client.createPersonalRepository(parsed.data.name, githubUser.login)
         return NextResponse.json({ repository }, { status: 201, headers: { 'Cache-Control': 'no-store' } })
+      } catch (error) {
+        return fail(error)
+      }
+    },
+    async pulls(request: Request) {
+      try {
+        const auth = await authorize()
+        if (auth.response) return auth.response
+        if (!auth.config) return NextResponse.json({ error: 'GitHub App is not configured.', code: 'github-not-configured' }, { status: 503 })
+        const store = dependencies.store()
+        const noCache = { 'Cache-Control': 'no-store' }
+
+        if (request.method === 'POST') {
+          if (request.headers.get('origin') !== auth.config.origin) return NextResponse.json({ error: 'Request origin is not allowed.' }, { status: 403 })
+          let body: unknown
+          try { body = await request.json() } catch { body = null }
+          const parsed = pullDecisionSchema.safeParse(body)
+          if (!parsed.success) return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
+          const { projectId, number, action, headSha } = parsed.data
+          const context = await linkedRepository(auth.user.id, projectId, auth.config, 'admin')
+          if (context.response) return context.response
+          const submission = store.getSubmission(projectId, number)
+          if (!submission) return NextResponse.json({ error: 'This pull request was not submitted through CloudBlueprint.' }, { status: 404 })
+          if (submission.status !== 'open') return NextResponse.json({ error: 'This pull request has already been decided.' }, { status: 409 })
+          const pull = await context.client.getPull(context.repository.fullName, number)
+          if (!pull) return NextResponse.json({ error: 'The pull request no longer exists on GitHub.' }, { status: 404 })
+          if (pull.state !== 'open' || pull.head.ref !== submission.branch) {
+            store.decideSubmission(projectId, number, pull.merged ? 'merged' : 'closed', auth.user.id, 'GitHub')
+            return NextResponse.json({ error: 'This pull request was already closed on GitHub. Reload to see its status.' }, { status: 409 })
+          }
+          const name = auth.user.name || 'Project admin'
+          if (action === 'merge') {
+            if (!headSha || headSha.toLowerCase() !== pull.head.sha.toLowerCase()) {
+              return NextResponse.json({ error: 'The pull request changed after you reviewed it. Reload and review it again.' }, { status: 409 })
+            }
+            await context.client.mergePull(context.repository.fullName, number, pull.head.sha)
+            store.decideSubmission(projectId, number, 'merged', auth.user.id, name)
+          } else {
+            await context.client.closePull(context.repository.fullName, number)
+            store.decideSubmission(projectId, number, 'rejected', auth.user.id, name)
+          }
+          await context.client.deleteBranch(context.repository.fullName, submission.branch).catch(() => false)
+          return NextResponse.json({ status: action === 'merge' ? 'merged' : 'rejected' }, { headers: noCache })
+        }
+
+        if (request.method !== 'GET') return NextResponse.json({ error: 'Method not allowed.' }, { status: 405 })
+        const projectId = new URL(request.url).searchParams.get('projectId') ?? ''
+        if (!z.string().uuid().safeParse(projectId).success) return NextResponse.json({ error: 'Invalid project.' }, { status: 400 })
+        const context = await linkedRepository(auth.user.id, projectId, auth.config)
+        if (context.response) return context.response
+        const submissions = await Promise.all(store.listSubmissions(projectId).map(async submission => {
+          const base = { ...submission, url: `https://github.com/${context.repository.fullName}/pull/${submission.number}`, headSha: null as string | null, title: null as string | null, mergeable: null as boolean | null }
+          if (submission.status !== 'open') return base
+          const pull = await context.client.getPull(context.repository.fullName, submission.number)
+          if (!pull || pull.state === 'closed') {
+            store.decideSubmission(projectId, submission.number, pull?.merged ? 'merged' : 'closed', auth.user.id, 'GitHub')
+            return { ...base, status: (pull?.merged ? 'merged' : 'closed') as typeof submission.status, decidedByName: 'GitHub' }
+          }
+          return { ...base, url: pull.html_url, headSha: pull.head.sha, title: pull.title, mergeable: pull.mergeable_state === 'clean' || pull.mergeable_state === 'unstable' || pull.mergeable_state === 'has_hooks' }
+        }))
+        return NextResponse.json({ canDecide: context.role === 'admin', repository: context.repository.fullName, submissions }, { headers: noCache })
       } catch (error) {
         return fail(error)
       }
@@ -259,15 +348,9 @@ export function createGitHubHandlers(dependencies: {
             return NextResponse.json({ error: 'The linked repository changed. Reload your draft before saving.' }, { status: 409 })
           }
           const designPath = canvasPath(parsed.data.path)
-          let tree = await context.client.iacTree(context.repository.fullName, parsed.data.branch)
+          const tree = await context.client.iacTree(context.repository.fullName, parsed.data.branch)
           if (!tree.head) {
-            if (parsed.data.bicepSha !== null || parsed.data.canvasSha !== null) {
-              return NextResponse.json({ error: 'The repository is now empty. Reload the group before saving.' }, { status: 409 })
-            }
-            await context.client.updateIacFile(context.repository.fullName, tree.branch, '.cloudblueprint/README.md',
-              '# CloudBlueprint\n\nCanvas designs for IaC groups are stored in this folder. Edit them in CloudBlueprint.\n', null)
-            tree = await context.client.iacTree(context.repository.fullName, parsed.data.branch)
-            if (!tree.head) throw new GitHubApiError(502, 'GitHub did not confirm the repository was initialized. Reload and try again.')
+            return NextResponse.json({ error: 'The repository is empty. Create an initial commit on GitHub, such as a README, then try again. Changes are only proposed through pull requests.', code: 'repository-empty' }, { status: 409 })
           }
           const index = indexTree(tree.entries)
           for (const [path, expected] of [[parsed.data.path, parsed.data.bicepSha], [designPath, parsed.data.canvasSha]] as const) {
@@ -287,15 +370,21 @@ export function createGitHubHandlers(dependencies: {
             message: `Update ${parsed.data.path} from the CloudBlueprint canvas`,
             files: [{ path: parsed.data.path, content: generated.content }, { path: designPath, content: canvasContent }],
           })
-          const repositoryUrl = `https://github.com/${context.repository.fullName.split('/').map(encodeURIComponent).join('/')}`
-          const compareUrl = `${repositoryUrl}/compare/${encodeURIComponent(tree.branch)}...${encodeURIComponent(branch)}?expand=1`
           const pullRequest = await context.client.createPullRequest(context.repository.fullName, {
             base: tree.branch,
             head: branch,
             title: `Update ${parsed.data.path} from CloudBlueprint`,
-            body: `Generated by CloudBlueprint from \`${designPath}\`.\n\nReview the Bicep changes before merging. Merging does not deploy infrastructure.`,
+            body: `Generated by CloudBlueprint from \`${designPath}\`, submitted by ${auth.user.name || 'a project member'}.\n\nReview the Bicep changes before merging. Merging does not deploy infrastructure.`,
           })
-          return NextResponse.json({ branch, commit, pullRequestUrl: pullRequest?.url ?? null, compareUrl }, { headers: { 'Cache-Control': 'no-store' } })
+          if (!pullRequest) {
+            const cleaned = await context.client.deleteBranch(context.repository.fullName, branch).catch(() => false)
+            return NextResponse.json({
+              error: `GitHub did not allow CloudBlueprint to open the pull request, so nothing was saved.${cleaned ? '' : ` Delete the branch ${branch} in GitHub if it exists.`} An administrator needs to grant the GitHub App Pull requests: read and write and accept the update on the installation.`,
+              code: 'pull-request-failed',
+            }, { status: 502 })
+          }
+          dependencies.store().recordSubmission({ projectId: parsed.data.projectId, prNumber: pullRequest.number, branch, groupPath: parsed.data.path, userId: auth.user.id, userName: auth.user.name || 'Project member' })
+          return NextResponse.json({ branch, commit, pullRequestUrl: pullRequest.url, pullRequestNumber: pullRequest.number }, { headers: { 'Cache-Control': 'no-store' } })
         }
 
         if (request.method !== 'GET') return NextResponse.json({ error: 'Method not allowed.' }, { status: 405 })
@@ -323,7 +412,7 @@ export function createGitHubHandlers(dependencies: {
             return { path: entry.path, sha: entry.sha }
           }).sort((left, right) => left.path.localeCompare(right.path))
           return NextResponse.json({
-            groups, repository: context.repository.fullName, repositoryId: context.repository.id, installationId: context.repository.installationId, branch: tree.branch,
+            groups, empty: !tree.head, repository: context.repository.fullName, repositoryId: context.repository.id, installationId: context.repository.installationId, branch: tree.branch,
           }, { headers: { 'Cache-Control': 'no-store' } })
         }
 

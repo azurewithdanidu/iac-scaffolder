@@ -11,12 +11,13 @@ import { CanvasEditor, type GroupContext, type OpenedCanvas } from './canvas/can
 
 interface Group { path: string; sha: string }
 export interface LinkedRepositorySummary { fullName: string; branch: string }
-type SetupCode = 'github-not-configured' | 'github-not-connected' | 'repository-not-linked' | 'repository-unavailable'
+type SetupCode = 'github-not-configured' | 'github-not-connected' | 'repository-not-linked' | 'repository-unavailable' | 'github-app-key-missing'
 
 const setupCopy: Record<SetupCode, { title: string; body: string; action: string }> = {
   'github-not-configured': { title: 'GitHub is not set up yet', body: 'An administrator needs to configure the GitHub App before IaC groups can be loaded.', action: 'View repository setup' },
   'github-not-connected': { title: 'Connect GitHub to start designing', body: 'IaC groups are stored in a GitHub repository. Connect your GitHub account and link a repository to this project.', action: 'Set up repository' },
   'repository-not-linked': { title: 'Link a repository to start designing', body: 'Choose or create the GitHub repository where this project’s IaC groups are stored.', action: 'Set up repository' },
+  'github-app-key-missing': { title: 'Repository access is not ready for project members', body: 'An administrator needs to add the GitHub App ID and private key on the server so developers can use the linked repository.', action: 'View repository setup' },
   'repository-unavailable': { title: 'The linked repository is no longer available', body: 'Access to the repository was removed or it no longer exists. Grant the GitHub App access again or link another repository.', action: 'Fix repository' },
 }
 interface RepositoryContext { repositoryId: number; installationId: number; branch: string }
@@ -55,7 +56,7 @@ function openCanvas(data: LoadedGroup): OpenedCanvas {
   }
 }
 
-export function IacGroups({ projectId, onDirtyChange, onRepositoryChange }: { projectId: string; onDirtyChange: (dirty: boolean) => void; onRepositoryChange?: (repository: LinkedRepositorySummary | null) => void }) {
+export function IacGroups({ projectId, role, onDirtyChange, onRepositoryChange, onSubmitted }: { projectId: string; role: 'admin' | 'developer'; onDirtyChange: (dirty: boolean) => void; onRepositoryChange?: (repository: LinkedRepositorySummary | null) => void; onSubmitted?: () => void }) {
   const [groups, setGroups] = useState<Group[]>([])
   const [repository, setRepository] = useState<RepositoryContext | null>(null)
   const [opened, setOpened] = useState<{ group: GroupContext; canvas: OpenedCanvas; key: number } | null>(null)
@@ -65,6 +66,7 @@ export function IacGroups({ projectId, onDirtyChange, onRepositoryChange }: { pr
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
   const [setup, setSetup] = useState<SetupCode | null>(null)
+  const [empty, setEmpty] = useState(false)
   const endpoint = `/api/github/iac?projectId=${encodeURIComponent(projectId)}`
 
   const loadGroups = useCallback(async () => {
@@ -79,6 +81,7 @@ export function IacGroups({ projectId, onDirtyChange, onRepositoryChange }: { pr
         throw new Error(data.error || 'Unable to load IaC groups.')
       }
       setGroups(data.groups)
+      setEmpty(!!data.empty)
       setRepository({ repositoryId: data.repositoryId, installationId: data.installationId, branch: data.branch })
       onRepositoryChange?.(typeof data.repository === 'string' ? { fullName: data.repository, branch: data.branch } : null)
     } catch (failure) {
@@ -165,11 +168,13 @@ export function IacGroups({ projectId, onDirtyChange, onRepositoryChange }: { pr
           <span className="rounded-2xl bg-slate-100 p-4 dark:bg-slate-800"><Github aria-hidden="true" className="h-7 w-7" /></span>
           <h3 className="mt-4 text-lg font-semibold">{setupCopy[setup].title}</h3>
           <p className="mt-2 max-w-md text-sm text-slate-600 dark:text-slate-300">{setupCopy[setup].body}</p>
-          <Link href={`/projects/${projectId}/repository`} className="mt-5 inline-flex h-10 items-center rounded-md bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700">{setupCopy[setup].action}</Link>
+          {role === 'admin'
+            ? <Link href={`/projects/${projectId}/repository`} className="mt-5 inline-flex h-10 items-center rounded-md bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700">{setupCopy[setup].action}</Link>
+            : <p className="mt-4 text-sm font-medium text-slate-600 dark:text-slate-300">Ask a project admin to finish this setup.</p>}
         </div>
       ) : error && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
       {opened ? (
-        <CanvasEditor key={opened.key} group={opened.group} initial={opened.canvas} onDirtyChange={dirtyChanged}
+        <CanvasEditor key={opened.key} group={opened.group} initial={opened.canvas} role={role} onSubmitted={onSubmitted} onDirtyChange={dirtyChanged}
           onClose={() => { if (canDiscard()) { setOpened(null); dirtyChanged(false); loadGroups() } }} />
       ) : !loading && (
         <div className="mt-5">
@@ -186,6 +191,7 @@ export function IacGroups({ projectId, onDirtyChange, onRepositoryChange }: { pr
               ))}
             </ul>
           )}
+          {empty && <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">This repository is empty. Changes are only proposed through pull requests, so create an initial commit on GitHub (for example a README) before saving a group.</p>}
           {!error && groups.length === 0 && <p className="rounded-xl border border-dashed border-slate-300 p-6 text-sm text-slate-500 dark:border-slate-700">No main.bicep files found. Create your first group below.</p>}
           {!error && (
             <form onSubmit={createGroup} className="mt-5 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">

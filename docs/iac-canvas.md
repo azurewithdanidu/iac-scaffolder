@@ -81,15 +81,18 @@ check did not run. For safety, the server does not compile templates that use lo
 `load*()` functions, imports or modules outside the public AVM registry; validate those in your
 repository or pipeline instead.
 
-**Review and save** shows the line changes to `main.bicep`. Saving creates a branch named
+**Review and save** shows the line changes to `main.bicep`. Saving opens a pull request and does
+nothing else: CloudBlueprint never commits to the default branch. It creates a branch named
 `cloudblueprint/<group>-<timestamp>` with `main.bicep` and
 `.cloudblueprint/groups/<path>.canvas.json`, then opens a pull request into the default branch.
 The save stops if either file changed on GitHub since the group was opened.
 
-Opening a pull request requires the GitHub App permission **Pull requests: read and write**. If it
-is not granted, the branch is still created and CloudBlueprint links to GitHub to open the pull
-request. If the repository is empty, CloudBlueprint first adds `.cloudblueprint/README.md` to the
-default branch, because a pull request needs an existing branch to merge into.
+If the pull request cannot be opened, for example because the GitHub App lacks **Pull requests:
+read and write**, the branch is deleted again and nothing is saved. A pull request needs an
+existing branch to merge into, so an empty repository needs an initial commit on GitHub first.
+
+A project admin approves the pull request under **Changes for review** on the project page. See
+[Team access and approvals](./team-access.md).
 
 ## Limitations
 

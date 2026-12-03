@@ -15,7 +15,7 @@ export const maxDuration = 180
 const handlers = createAssistantHandlers({
   identity: getCurrentIdentity,
   origin: () => process.env.NEXTAUTH_URL ? new URL(process.env.NEXTAUTH_URL).origin : undefined,
-  ownsProject: (userId, projectId) => !!getProjectStore().get(userId, projectId),
+  ownsProject: (userId, projectId) => getProjectStore().role(userId, projectId) !== null,
   store: getAiStore,
   vault: getVault,
   githubConfig: getGitHubConfig,

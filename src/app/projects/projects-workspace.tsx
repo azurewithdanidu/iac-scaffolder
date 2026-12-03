@@ -8,7 +8,7 @@ import { Boxes, Folder, Plus, ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ThemeToggle } from '@/components/theme-toggle'
-import type { Project } from '@/lib/project-store'
+import type { AccessibleProject as Project } from '@/lib/project-store'
 
 export function ProjectsWorkspace() {
   const router = useRouter()
@@ -155,7 +155,7 @@ export function ProjectsWorkspace() {
                   </div>
                   <span className="mt-4 block font-semibold">{project.name}</span>
                   <span className="mt-1 block text-sm text-slate-500 dark:text-slate-400">{project.description || 'No description'}</span>
-                  <span className="mt-4 block text-xs font-medium text-slate-500 dark:text-slate-400">Local draft</span>
+                  <span className="mt-4 block text-xs font-medium text-slate-500 dark:text-slate-400">{project.owner ? 'Admin · owner' : project.role === 'admin' ? 'Admin · shared with you' : 'Developer · shared with you'}</span>
                 </Link>
               ))}
             </div>

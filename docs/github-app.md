@@ -43,10 +43,30 @@ Open a project and link a repository from its **Repository** page. Its `main.bic
 groups. Open a group to design it on a canvas with Azure Verified Modules and resource links. See
 [Design IaC groups on the canvas](./iac-canvas.md).
 
-Saving creates a branch with `main.bicep` and its canvas file, then opens a pull request. Grant
-**Pull requests: read and write** to let CloudBlueprint open the pull request; otherwise it links
-to GitHub so you can open it. Branch protection and GitHub permissions still apply. The app checks
-file versions to avoid overwriting changes made since the group was opened. Nothing is deployed.
+Saving only opens a pull request. CloudBlueprint creates a branch with `main.bicep` and its canvas
+file and opens the pull request, or saves nothing if the pull request cannot be opened. It never
+commits to the default branch. Branch protection and GitHub permissions still apply, and file
+versions are checked so changes made since the group was opened are not overwritten. Nothing is
+deployed.
+
+## Repository access for project members
+
+Project admins link the repository with their own GitHub connection. Everyone else on the project
+(developers and other admins) reaches the repository through the GitHub App itself, using
+short-lived installation tokens limited to that one repository. This lets developers propose
+changes without a GitHub account. To enable it:
+
+1. In the GitHub App settings, choose **Generate a private key** and store the downloaded file
+   securely. Note the numeric **App ID**.
+2. Set `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` on the server. The private key can be the PEM
+   text, with line breaks as `\n` if the variable must be on one line. Never commit it. Moving it to
+   Azure Key Vault is planned.
+3. Make sure the app has **Contents: read and write**, **Pull requests: read and write** and
+   **Metadata: read-only**, and accept the permission update on the installation.
+
+Without these two settings only the admin who linked the repository can use it, and other members
+see a message asking an administrator to finish setup. The app, not the person, appears as the
+author of the generated branch; CloudBlueprint records who submitted and who approved each change.
 
 ## Current limitations
 

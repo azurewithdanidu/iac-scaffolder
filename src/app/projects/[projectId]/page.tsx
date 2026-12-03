@@ -10,7 +10,7 @@ export default async function ProjectPage({ params }: { params: { projectId: str
   const user = await getCurrentIdentity()
   if (!user) redirect('/sign-in')
   if (!z.string().uuid().safeParse(params.projectId).success) notFound()
-  const project = getProjectStore().get(user.id, params.projectId)
+  const project = getProjectStore().access(user.id, params.projectId)
   if (!project) notFound()
   return <ProjectWorkspace project={project} />
 }

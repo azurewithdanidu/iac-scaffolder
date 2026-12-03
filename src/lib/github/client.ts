@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { GitHubRepository } from './store'
 
-export type GitHubSetupCode = 'github-not-configured' | 'github-not-connected' | 'repository-not-linked' | 'repository-unavailable'
+export type GitHubSetupCode = 'github-not-configured' | 'github-not-connected' | 'repository-not-linked' | 'repository-unavailable' | 'repository-empty' | 'github-app-key-missing' | 'github-app-permissions' | 'pull-request-failed' | 'admin-required'
 
 export class GitHubApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly code?: GitHubSetupCode) {
@@ -45,6 +45,17 @@ const updatedFileSchema = z.object({ content: z.object({ path: z.string(), sha: 
 const shaObjectSchema = z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/i) })
 const refSchema = z.object({ ref: z.string(), object: shaObjectSchema })
 const pullSchema = z.object({ html_url: z.string().url().startsWith('https://github.com/'), number: z.number().int().positive() })
+const pullDetailSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(['open', 'closed']),
+  merged: z.boolean().optional(),
+  html_url: z.string().url().startsWith('https://github.com/'),
+  title: z.string(),
+  mergeable_state: z.string().nullable().optional(),
+  head: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/i), ref: z.string() }),
+  base: z.object({ ref: z.string() }),
+})
+export type PullDetail = z.infer<typeof pullDetailSchema>
 const emptyRepository = Symbol('empty repository')
 const uncertainWriteMessage = 'GitHub did not confirm whether the file was saved. Reload the repository and check the file before retrying.'
 
@@ -203,6 +214,68 @@ export class GitHubClient {
     const result = updatedFileSchema.safeParse(response)
     if (!result.success || result.data.content.path !== path) throw new GitHubApiError(502, uncertainWriteMessage)
     return result.data.content
+  }
+
+  private async call(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+    let response: Response
+    try {
+      response = await this.request(`https://api.github.com${path}`, {
+        method,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${this.token}`,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+        cache: 'no-store',
+      })
+    } catch {
+      throw new GitHubApiError(502, 'GitHub could not be reached. Check the repository on GitHub before retrying.')
+    }
+    if (response.status === 401) throw new GitHubApiError(401, 'GitHub authorization has expired or been revoked. Reconnect GitHub.', 'github-not-connected')
+    return { status: response.status, body: await response.json().catch(() => null) }
+  }
+
+  async deleteBranch(fullName: string, branch: string): Promise<boolean> {
+    const result = await this.call('DELETE', `${repositoryPath(fullName)}/git/refs/heads/${encodePath(branch)}`)
+    return result.status === 204
+  }
+
+  async getPull(fullName: string, number: number): Promise<PullDetail | null> {
+    const result = await this.call('GET', `${repositoryPath(fullName)}/pulls/${number}`)
+    if (result.status === 404) return null
+    const pull = pullDetailSchema.safeParse(result.body)
+    if (result.status !== 200 || !pull.success) throw new GitHubApiError(502, 'GitHub could not load the pull request. Try again.')
+    return pull.data
+  }
+
+  async mergePull(fullName: string, number: number, expectedHeadSha: string): Promise<void> {
+    const result = await this.call('PUT', `${repositoryPath(fullName)}/pulls/${number}/merge`, { sha: expectedHeadSha, merge_method: 'squash' })
+    if (result.status === 200) return
+    if (result.status === 403 || result.status === 404) throw new GitHubApiError(403, 'The GitHub App cannot merge pull requests. Grant it Pull requests and Contents: read and write.', 'github-app-permissions')
+    if (result.status === 405 || result.status === 409 || result.status === 422) {
+      throw new GitHubApiError(409, 'GitHub could not merge this pull request. It may have changed after you reviewed it, have conflicts, or be blocked by branch protection. Reload and check it on GitHub.')
+    }
+    throw new GitHubApiError(502, 'GitHub did not confirm the merge. Check the pull request on GitHub before retrying.')
+  }
+
+  async closePull(fullName: string, number: number): Promise<void> {
+    const result = await this.call('PATCH', `${repositoryPath(fullName)}/pulls/${number}`, { state: 'closed' })
+    if (result.status === 403 || result.status === 404) throw new GitHubApiError(403, 'The GitHub App cannot close pull requests. Grant it Pull requests: read and write.', 'github-app-permissions')
+    if (result.status !== 200) throw new GitHubApiError(502, 'GitHub did not confirm the pull request was closed. Check it on GitHub.')
+  }
+
+  async installationRepositories(installationId: number): Promise<GitHubRepository[]> {
+    const repositories: GitHubRepository[] = []
+    for (let page = 1; ; page++) {
+      const data = repositoriesSchema.parse(await this.get(`/installation/repositories?per_page=100&page=${page}`))
+      repositories.push(...data.repositories.map(item => ({ id: item.id, installationId, fullName: item.full_name, private: item.private })))
+      if (data.repositories.length < 100) break
+    }
+    return repositories
   }
 
   async user() {

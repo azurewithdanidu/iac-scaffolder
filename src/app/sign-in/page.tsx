@@ -7,6 +7,12 @@ import { signIn } from 'next-auth/react'
 import { Boxes } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
+// Only same-site paths are allowed, so the sign-in page cannot be used to redirect elsewhere.
+function safeNext(): string {
+  const next = new URLSearchParams(window.location.search).get('next') ?? ''
+  return /^\/join\/[A-Za-z0-9_-]{20,80}$/.test(next) ? next : '/projects'
+}
+
 export default function SignInPage() {
   const router = useRouter()
   const [status, setStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading')
@@ -19,7 +25,7 @@ export default function SignInPage() {
         const response = await fetch('/api/profile', { cache: 'no-store' })
         if (!active) return
         if (response.ok) {
-          router.replace('/projects')
+          router.replace(safeNext())
         } else if (response.status === 401) {
           setStatus('ready')
           if (new URLSearchParams(window.location.search).has('expired')) {
@@ -59,7 +65,7 @@ export default function SignInPage() {
           {status === 'loading' && <p className="mt-6 text-sm text-slate-500">Checking sign-in...</p>}
           {message && <p role="status" className="mt-5 text-sm text-slate-600 dark:text-slate-300">{message}</p>}
           {status === 'ready' && (
-            <Button className="mt-6 w-full" onClick={() => signIn('entra-external-id', { callbackUrl: '/projects' })}>
+            <Button className="mt-6 w-full" onClick={() => signIn('entra-external-id', { callbackUrl: safeNext() })}>
               Continue with Microsoft Entra
             </Button>
           )}

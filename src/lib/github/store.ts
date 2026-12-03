@@ -11,6 +11,18 @@ export interface GitHubRepository {
   private: boolean
 }
 
+export interface Submission {
+  number: number
+  branch: string
+  groupPath: string
+  submittedBy: string
+  submittedByName: string
+  createdAt: string
+  status: 'open' | 'merged' | 'rejected' | 'closed'
+  decidedByName: string | null
+  decidedAt: string | null
+}
+
 interface StoredConnection {
   githubId: number
   login: string
@@ -34,6 +46,12 @@ export class GitHubStore {
         project_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, github_id INTEGER NOT NULL,
         installation_id INTEGER NOT NULL, repository_id INTEGER NOT NULL,
         full_name TEXT NOT NULL, is_private INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS project_submissions (
+        project_id TEXT NOT NULL, pr_number INTEGER NOT NULL, branch TEXT NOT NULL, group_path TEXT NOT NULL,
+        submitted_by TEXT NOT NULL, submitted_by_name TEXT NOT NULL, created_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', decided_by TEXT, decided_by_name TEXT, decided_at TEXT,
+        PRIMARY KEY (project_id, pr_number)
       );
     `)
   }
@@ -66,7 +84,52 @@ export class GitHubStore {
   }
 
   projectExists(userId: string, projectId: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM projects WHERE user_id = ? AND id = ?').get(userId, projectId)
+    return this.projectRole(userId, projectId) !== null
+  }
+
+  projectRole(userId: string, projectId: string): 'admin' | 'developer' | null {
+    if (this.db.prepare('SELECT 1 FROM projects WHERE user_id = ? AND id = ?').get(userId, projectId)) return 'admin'
+    const member = this.db.prepare('SELECT role FROM project_members WHERE user_id = ? AND project_id = ?').get(userId, projectId) as { role: 'admin' | 'developer' } | undefined
+    return member?.role ?? null
+  }
+
+  getProjectLink(projectId: string) {
+    const row = this.db.prepare(`
+      SELECT user_id AS userId, github_id AS githubId, installation_id AS installationId, repository_id AS id,
+        full_name AS fullName, is_private AS isPrivate
+      FROM github_project_links WHERE project_id = ?
+    `).get(projectId) as { userId: string; githubId: number; installationId: number; id: number; fullName: string; isPrivate: number } | undefined
+    return row ? { userId: row.userId, githubId: row.githubId, installationId: row.installationId, id: row.id, fullName: row.fullName, private: !!row.isPrivate } : null
+  }
+
+  recordSubmission(input: { projectId: string; prNumber: number; branch: string; groupPath: string; userId: string; userName: string }) {
+    this.db.prepare(`
+      INSERT OR REPLACE INTO project_submissions (project_id, pr_number, branch, group_path, submitted_by, submitted_by_name, created_at, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'open')
+    `).run(input.projectId, input.prNumber, input.branch, input.groupPath, input.userId, input.userName, new Date().toISOString())
+  }
+
+  listSubmissions(projectId: string, limit = 20): Submission[] {
+    return this.db.prepare(`
+      SELECT pr_number AS number, branch, group_path AS groupPath, submitted_by AS submittedBy, submitted_by_name AS submittedByName,
+        created_at AS createdAt, status, decided_by_name AS decidedByName, decided_at AS decidedAt
+      FROM project_submissions WHERE project_id = ? ORDER BY created_at DESC LIMIT ?
+    `).all(projectId, limit) as Submission[]
+  }
+
+  getSubmission(projectId: string, prNumber: number): Submission | undefined {
+    return this.db.prepare(`
+      SELECT pr_number AS number, branch, group_path AS groupPath, submitted_by AS submittedBy, submitted_by_name AS submittedByName,
+        created_at AS createdAt, status, decided_by_name AS decidedByName, decided_at AS decidedAt
+      FROM project_submissions WHERE project_id = ? AND pr_number = ?
+    `).get(projectId, prNumber) as Submission | undefined
+  }
+
+  decideSubmission(projectId: string, prNumber: number, status: 'merged' | 'rejected' | 'closed', userId: string, userName: string): boolean {
+    return this.db.prepare(`
+      UPDATE project_submissions SET status = ?, decided_by = ?, decided_by_name = ?, decided_at = ?
+      WHERE project_id = ? AND pr_number = ? AND status = 'open'
+    `).run(status, userId, userName, new Date().toISOString(), projectId, prNumber).changes === 1
   }
 
   getLink(userId: string, projectId: string) {

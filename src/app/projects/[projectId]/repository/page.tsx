@@ -10,7 +10,8 @@ export default async function ProjectRepositoryPage({ params }: { params: { proj
   const user = await getCurrentIdentity()
   if (!user) redirect('/sign-in')
   if (!z.string().uuid().safeParse(params.projectId).success) notFound()
-  const project = getProjectStore().get(user.id, params.projectId)
+  const project = getProjectStore().access(user.id, params.projectId)
   if (!project) notFound()
+  if (project.role !== 'admin') redirect(`/projects/${project.id}`)
   return <RepositoryWorkspace project={project} />
 }

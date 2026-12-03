@@ -42,7 +42,7 @@ type ServerCheck =
   | { status: 'skipped' | 'unavailable'; reason: string; content: string }
   | { status: 'error'; message: string; content: string }
 
-interface SaveResult { branch: string; pullRequestUrl: string | null; compareUrl: string }
+interface SaveResult { branch: string; pullRequestUrl: string; pullRequestNumber: number }
 
 function camel(value: string): string {
   const words = value.split(/[^A-Za-z0-9]+/).filter(Boolean)
@@ -50,9 +50,11 @@ function camel(value: string): string {
   return /^[A-Za-z_]/.test(joined) ? joined.slice(0, 40) : `r${joined}`.slice(0, 40)
 }
 
-export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
+export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDirtyChange }: {
   group: GroupContext
   initial: OpenedCanvas
+  role: 'admin' | 'developer'
+  onSubmitted?: () => void
   onClose: () => void
   onDirtyChange: (dirty: boolean) => void
 }) {
@@ -208,9 +210,7 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
   }
 
   async function save() {
-    const prompt = group.bicepSha === null && group.canvasSha === null
-      ? `Create a branch with ${group.path} and its canvas file, then open a pull request? If the repository is empty, CloudBlueprint first adds a small README to ${group.branch}. Nothing is deployed.`
-      : `Create a branch with the updated ${group.path} and canvas file, then open a pull request into ${group.branch}? Nothing is deployed.`
+    const prompt = `Open a pull request into ${group.branch} with ${group.bicepSha === null && group.canvasSha === null ? 'the new' : 'the updated'} ${group.path} and its canvas file? ${role === 'admin' ? 'A project admin reviews and merges it.' : 'A project admin must approve it before it is merged.'} Nothing is deployed.`
     if (!window.confirm(prompt)) return
     setSaving(true)
     setError('')
@@ -227,8 +227,9 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
       } catch {
         throw new Error('GitHub did not confirm the save. Check the repository branches before retrying.')
       }
-      if (!response.ok || !data.branch || !data.compareUrl) throw new Error(data.error || 'GitHub did not confirm the save. Check the repository branches before retrying.')
-      setSaved({ branch: data.branch, pullRequestUrl: data.pullRequestUrl ?? null, compareUrl: data.compareUrl })
+      if (!response.ok || !data.branch || !data.pullRequestUrl || !data.pullRequestNumber) throw new Error(data.error || 'GitHub did not confirm the pull request. Check the repository on GitHub before retrying.')
+      setSaved({ branch: data.branch, pullRequestUrl: data.pullRequestUrl, pullRequestNumber: data.pullRequestNumber })
+      onSubmitted?.()
       setBaseline(serializeCanvas(model))
       setReviewing(false)
     } catch (failure) {
@@ -261,7 +262,7 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
         <div className="min-w-0">
           <button type="button" onClick={onClose} disabled={busy} className="flex items-center gap-1 text-sm font-medium text-blue-700 hover:underline dark:text-blue-400"><ArrowLeft className="h-4 w-4" /> All groups</button>
           <h3 className="mt-2 break-all text-lg font-semibold">{group.path}</h3>
-          <p className="text-xs text-slate-500">{dirty ? 'Unsaved canvas changes' : saved ? `Saved to branch ${saved.branch}` : hasChanges ? 'Ready to save' : 'In sync with GitHub'} · {model.resources.length} resources · {model.links.length} links · base branch {group.branch}</p>
+          <p className="text-xs text-slate-500">{dirty ? 'Unsaved canvas changes' : saved ? `Pull request #${saved.pullRequestNumber} opened` : hasChanges ? 'Ready to save' : 'In sync with GitHub'} · {model.resources.length} resources · {model.links.length} links · base branch {group.branch}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => { setPalette(true); setAssistant(false); setSelection(null); setReviewing(false) }}><Plus className="mr-2 h-4 w-4" /> Add resource</Button>
@@ -299,10 +300,8 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
       {error && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
       {saved && (
         <div role="status" className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
-          <p className="flex items-center gap-2 font-semibold"><CheckCircle2 className="h-4 w-4" /> Saved to branch {saved.branch}</p>
-          {saved.pullRequestUrl
-            ? <p className="mt-1">Pull request created. <a className="inline-flex items-center gap-1 font-medium underline" href={saved.pullRequestUrl} target="_blank" rel="noopener noreferrer">Review it on GitHub <ExternalLink className="h-3 w-3" /></a></p>
-            : <p className="mt-1">The GitHub App could not open the pull request automatically (it needs Pull requests: write). <a className="inline-flex items-center gap-1 font-medium underline" href={saved.compareUrl} target="_blank" rel="noopener noreferrer">Open the pull request on GitHub <ExternalLink className="h-3 w-3" /></a></p>}
+          <p className="flex items-center gap-2 font-semibold"><CheckCircle2 className="h-4 w-4" /> Pull request #{saved.pullRequestNumber} opened for review</p>
+          <p className="mt-1">{role === 'admin' ? 'Approve and merge it under Changes for review above.' : 'A project admin will review it.'} <a className="inline-flex items-center gap-1 font-medium underline" href={saved.pullRequestUrl} target="_blank" rel="noopener noreferrer">View it on GitHub <ExternalLink className="h-3 w-3" /></a></p>
           <p className="mt-1 text-xs">This group keeps showing {group.branch} until the pull request is merged. Saving again opens a new pull request with the full current design. Nothing was deployed.</p>
         </div>
       )}
@@ -397,7 +396,7 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
                 <li>Choose <strong>Add resource</strong> to search all Azure Verified Modules and patterns.</li>
                 <li>Select a card to fill in its required values. Advanced settings are optional.</li>
                 <li>Drag from one card’s handle to another to link them.</li>
-                <li>Choose <strong>Review and save</strong> to check the Bicep and open a pull request.</li>
+                <li>Choose <strong>Review and save</strong> to check the Bicep and open a pull request for an admin to approve.</li>
               </ol>
               <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs dark:border-slate-700 dark:bg-slate-900">
                 <p className="font-semibold">Supported links</p>
@@ -449,7 +448,7 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button type="button" onClick={save} disabled={saving || !checkCurrent || !!checkBlocks || errors.length > 0}>
-              {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <GitPullRequest className="mr-2 h-4 w-4" />} {saving ? 'Saving...' : 'Create branch and pull request'}
+              {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <GitPullRequest className="mr-2 h-4 w-4" />} {saving ? 'Saving...' : 'Open pull request'}
             </Button>
             <Button type="button" variant="outline" onClick={() => setReviewing(false)} disabled={saving}>Keep editing</Button>
           </div>
