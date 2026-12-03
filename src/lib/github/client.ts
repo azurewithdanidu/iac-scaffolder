@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import type { GitHubRepository } from './store'
 
+export type GitHubSetupCode = 'github-not-configured' | 'github-not-connected' | 'repository-not-linked' | 'repository-unavailable'
+
 export class GitHubApiError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(public readonly status: number, message: string, public readonly code?: GitHubSetupCode) {
     super(message)
   }
 }
@@ -40,6 +42,9 @@ const blobSchema = z.object({
   content: z.string(),
 })
 const updatedFileSchema = z.object({ content: z.object({ path: z.string(), sha: z.string().regex(/^[a-f0-9]{40}$/i) }) })
+const shaObjectSchema = z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/i) })
+const refSchema = z.object({ ref: z.string(), object: shaObjectSchema })
+const pullSchema = z.object({ html_url: z.string().url().startsWith('https://github.com/'), number: z.number().int().positive() })
 const emptyRepository = Symbol('empty repository')
 const uncertainWriteMessage = 'GitHub did not confirm whether the file was saved. Reload the repository and check the file before retrying.'
 
@@ -61,7 +66,7 @@ export class GitHubClient {
       cache: 'no-store',
     })
     if (!response.ok) {
-      if (response.status === 401) throw new GitHubApiError(401, 'GitHub authorization has expired or been revoked. Reconnect GitHub.')
+      if (response.status === 401) throw new GitHubApiError(401, 'GitHub authorization has expired or been revoked. Reconnect GitHub.', 'github-not-connected')
       if (response.status === 403) throw new GitHubApiError(403, 'GitHub denied access or rate-limited the request. Check your permissions and try again.')
       throw new GitHubApiError(502, 'GitHub could not complete the request. Please try again.')
     }
@@ -70,7 +75,7 @@ export class GitHubClient {
 
   private async iacRequest(path: string, init?: RequestInit, allowEmptyRepository = false): Promise<unknown> {
     let response: Response
-    const writing = init?.method === 'PUT'
+    const writing = !!init?.method && init.method !== 'GET'
     try {
       response = await this.request(`https://api.github.com${path}`, {
         ...init,
@@ -88,7 +93,7 @@ export class GitHubClient {
       throw new GitHubApiError(502, writing ? uncertainWriteMessage : 'GitHub could not complete the repository request. Please try again.')
     }
     if (!response.ok) {
-      if (response.status === 401) throw new GitHubApiError(401, 'GitHub authorization has expired or been revoked. Reconnect GitHub.')
+      if (response.status === 401) throw new GitHubApiError(401, 'GitHub authorization has expired or been revoked. Reconnect GitHub.', 'github-not-connected')
       if (response.status === 403 || response.status === 404) {
         throw new GitHubApiError(403, 'The GitHub App cannot access repository contents. Grant it Contents: read to browse files and Contents: write to save changes, then update the app installation.')
       }
@@ -112,7 +117,7 @@ export class GitHubClient {
     }
   }
 
-  async iacTree(fullName: string, expectedBranch?: string): Promise<{ branch: string; entries: z.infer<typeof treeSchema>['tree'] }> {
+  async iacTree(fullName: string, expectedBranch?: string): Promise<{ branch: string; head?: { commit: string; tree: string }; entries: z.infer<typeof treeSchema>['tree'] }> {
     const repository = repositorySchema.parse(await this.iacRequest(`${repositoryPath(fullName)}`))
     if (expectedBranch !== undefined && repository.default_branch !== expectedBranch) {
       throw new GitHubApiError(409, 'The repository default branch changed. Reload your draft before saving.')
@@ -122,7 +127,52 @@ export class GitHubClient {
     const commit = commitSchema.parse(result)
     const tree = treeSchema.parse(await this.iacRequest(`${repositoryPath(fullName)}/git/trees/${commit.commit.tree.sha}?recursive=1`))
     if (tree.truncated) throw new GitHubApiError(502, 'GitHub returned a truncated repository tree. Cannot safely list all IaC files.')
-    return { branch: repository.default_branch, entries: tree.tree }
+    return { branch: repository.default_branch, head: { commit: commit.sha, tree: commit.commit.tree.sha }, entries: tree.tree }
+  }
+
+  async commitToNewBranch(fullName: string, input: { parent: { commit: string; tree: string }; branch: string; message: string; files: Array<{ path: string; content: string }> }): Promise<string> {
+    const tree = shaObjectSchema.safeParse(await this.iacRequest(`${repositoryPath(fullName)}/git/trees`, {
+      method: 'POST',
+      body: JSON.stringify({ base_tree: input.parent.tree, tree: input.files.map(file => ({ path: file.path, mode: '100644', type: 'blob', content: file.content })) }),
+    }))
+    if (!tree.success) throw new GitHubApiError(502, 'GitHub did not confirm the saved files. Try again.')
+    const commit = shaObjectSchema.safeParse(await this.iacRequest(`${repositoryPath(fullName)}/git/commits`, {
+      method: 'POST',
+      body: JSON.stringify({ message: input.message, tree: tree.data.sha, parents: [input.parent.commit] }),
+    }))
+    if (!commit.success) throw new GitHubApiError(502, 'GitHub did not confirm the commit. Try again.')
+    const ref = refSchema.safeParse(await this.iacRequest(`${repositoryPath(fullName)}/git/refs`, {
+      method: 'POST',
+      body: JSON.stringify({ ref: `refs/heads/${input.branch}`, sha: commit.data.sha }),
+    }))
+    if (!ref.success || ref.data.object.sha !== commit.data.sha || ref.data.ref !== `refs/heads/${input.branch}`) {
+      throw new GitHubApiError(502, `GitHub did not confirm branch ${input.branch}. Check the repository branches before retrying.`)
+    }
+    return commit.data.sha
+  }
+
+  async createPullRequest(fullName: string, input: { base: string; head: string; title: string; body: string }): Promise<{ url: string; number: number } | null> {
+    let response: Response
+    try {
+      response = await this.request(`https://api.github.com${repositoryPath(fullName)}/pulls`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${this.token}`,
+          'Content-Type': 'application/json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        body: JSON.stringify(input),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+        cache: 'no-store',
+      })
+      if (response.status !== 201) return null
+      const pull = pullSchema.safeParse(await response.json())
+      return pull.success ? { url: pull.data.html_url, number: pull.data.number } : null
+    } catch {
+      return null
+    }
   }
 
   async iacBlob(fullName: string, sha: string): Promise<{ sha: string; content: Buffer }> {
@@ -178,7 +228,7 @@ export class GitHubClient {
     } catch {
       throw new GitHubApiError(502, 'GitHub did not confirm repository creation. Check GitHub before retrying.')
     }
-    if (response.status === 401) throw new GitHubApiError(401, 'GitHub authorization has expired or been revoked. Reconnect GitHub.')
+    if (response.status === 401) throw new GitHubApiError(401, 'GitHub authorization has expired or been revoked. Reconnect GitHub.', 'github-not-connected')
     if (response.status === 403) throw new GitHubApiError(403, 'GitHub denied repository creation. Check the app permissions and your account access.')
     if (response.status === 422) throw new GitHubApiError(422, 'GitHub rejected the repository name or it already exists.')
     if (response.status !== 201) throw new GitHubApiError(502, 'GitHub did not confirm repository creation. Check GitHub before retrying.')

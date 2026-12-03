@@ -1,5 +1,8 @@
+import { createHash, randomBytes } from 'crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { generateBicep } from '../canvas/generate'
+import { canvasPath, canvasSchema, serializeCanvas } from '../canvas/model'
 import { GitHubApiError, GitHubClient } from './client'
 import type { GitHubConfig } from './config'
 import type { GitHubStore } from './store'
@@ -16,14 +19,14 @@ const createRepositorySchema = z.object({
 const iacWriteSchema = z.object({
   projectId: z.string().uuid(),
   path: z.string(),
-  content: z.string(),
-  sha: z.string().regex(/^[a-f0-9]{40}$/i).nullable(),
+  canvas: z.unknown(),
+  bicepSha: z.string().regex(/^[a-f0-9]{40}$/i).nullable(),
+  canvasSha: z.string().regex(/^[a-f0-9]{40}$/i).nullable(),
   repositoryId: z.number().int().positive().safe(),
   installationId: z.number().int().positive().safe(),
   branch: z.string().min(1).max(1024),
 }).strict()
 const maxIacFileBytes = 1024 * 1024
-const shaSchema = z.string().regex(/^[a-f0-9]{40}$/i)
 
 function validIacPath(path: string): boolean {
   if (!path || path.length > 1024 || path.startsWith('/') || path.endsWith('/') ||
@@ -37,6 +40,15 @@ function validIacPath(path: string): boolean {
   } catch {
     return false
   }
+}
+
+const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
+
+function branchName(path: string): string {
+  const group = path === 'main.bicep' ? 'root' : path.slice(0, -'/main.bicep'.length)
+  const slug = group.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'group'
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+  return `cloudblueprint/${slug}-${stamp}-${randomBytes(2).toString('hex')}`
 }
 
 function textFromBlob(content: Buffer): string {
@@ -74,7 +86,7 @@ export function createGitHubHandlers(dependencies: {
   client: (token: string) => GitHubClient
 }) {
   function fail(error: unknown) {
-    if (error instanceof GitHubApiError) return NextResponse.json({ error: error.message }, { status: error.status })
+    if (error instanceof GitHubApiError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status })
     console.error('GitHub request failed:', error instanceof Error ? error.name : 'unknown')
     return NextResponse.json({ error: 'Unable to access GitHub. Please try again or contact your administrator.' }, { status: 502 })
   }
@@ -87,10 +99,10 @@ export function createGitHubHandlers(dependencies: {
 
   async function verifiedConnection(userId: string, config: GitHubConfig) {
     const connection = await dependencies.store().getConnection(userId, config.encryptionSecret)
-    if (!connection?.accessToken) throw new GitHubApiError(409, 'Connect or reconnect GitHub to continue.')
+    if (!connection?.accessToken) throw new GitHubApiError(409, 'Connect or reconnect GitHub to continue.', 'github-not-connected')
     const client = dependencies.client(connection.accessToken)
     const githubUser = await client.user()
-    if (githubUser.id !== connection.githubId) throw new GitHubApiError(409, 'GitHub account changed. Reconnect GitHub.')
+    if (githubUser.id !== connection.githubId) throw new GitHubApiError(409, 'GitHub account changed. Reconnect GitHub.', 'github-not-connected')
     return { connection, client, githubUser }
   }
 
@@ -102,12 +114,12 @@ export function createGitHubHandlers(dependencies: {
     const { connection, client } = await verifiedConnection(userId, config)
     const link = store.getLink(userId, projectId)
     if (!link || link.githubId !== connection.githubId) {
-      return { response: NextResponse.json({ error: 'Link an accessible GitHub repository to this project first.' }, { status: 409 }) }
+      return { response: NextResponse.json({ error: 'Link an accessible GitHub repository to this project first.', code: 'repository-not-linked' }, { status: 409 }) }
     }
     const repositories = await client.repositories()
     const repository = repositories.find(item => item.id === link.id && item.installationId === link.installationId)
     if (!repository || repository.fullName !== link.fullName) {
-      return { response: NextResponse.json({ error: 'The linked repository is unavailable or access has been revoked.' }, { status: 403 }) }
+      return { response: NextResponse.json({ error: 'The linked repository is unavailable or access has been revoked.', code: 'repository-unavailable' }, { status: 403 }) }
     }
     return { client, repository }
   }
@@ -215,7 +227,7 @@ export function createGitHubHandlers(dependencies: {
       try {
         const auth = await authorize()
         if (auth.response) return auth.response
-        if (!auth.config) return NextResponse.json({ error: 'GitHub App is not configured.' }, { status: 503 })
+        if (!auth.config) return NextResponse.json({ error: 'GitHub App is not configured.', code: 'github-not-configured' }, { status: 503 })
         const url = new URL(request.url)
 
         if (request.method === 'PUT') {
@@ -226,12 +238,19 @@ export function createGitHubHandlers(dependencies: {
           try { body = await request.json() } catch { return NextResponse.json({ error: 'Invalid request.' }, { status: 400 }) }
           const parsed = iacWriteSchema.safeParse(body)
           if (!parsed.success || !validIacPath(parsed.data.path)) {
-            return NextResponse.json({ error: 'Provide a valid repository-relative main.bicep path and file content.' }, { status: 400 })
+            return NextResponse.json({ error: 'Provide a valid repository-relative main.bicep path and canvas design.' }, { status: 400 })
           }
           if (url.searchParams.has('projectId') || url.searchParams.has('path')) {
             return NextResponse.json({ error: 'Pass projectId and path in the request body.' }, { status: 400 })
           }
-          if (Buffer.byteLength(parsed.data.content, 'utf8') > maxIacFileBytes) {
+          const design = canvasSchema.safeParse(parsed.data.canvas)
+          if (!design.success) return NextResponse.json({ error: 'The canvas design is not valid. Reload the group and try again.' }, { status: 400 })
+          const generated = generateBicep(design.data)
+          if (generated.issues.length) {
+            return NextResponse.json({ error: `Fix the canvas before saving: ${generated.issues[0].message}`, issues: generated.issues }, { status: 422 })
+          }
+          const canvasContent = serializeCanvas({ ...design.data, generatedHash: sha256(generated.content) })
+          if (Buffer.byteLength(generated.content, 'utf8') > maxIacFileBytes || Buffer.byteLength(canvasContent, 'utf8') > maxIacFileBytes) {
             return NextResponse.json({ error: 'IaC files must be no larger than 1 MiB.' }, { status: 413 })
           }
           const context = await linkedRepository(auth.user.id, parsed.data.projectId, auth.config)
@@ -239,27 +258,44 @@ export function createGitHubHandlers(dependencies: {
           if (context.repository.id !== parsed.data.repositoryId || context.repository.installationId !== parsed.data.installationId) {
             return NextResponse.json({ error: 'The linked repository changed. Reload your draft before saving.' }, { status: 409 })
           }
-          const tree = await context.client.iacTree(context.repository.fullName, parsed.data.branch)
+          const designPath = canvasPath(parsed.data.path)
+          let tree = await context.client.iacTree(context.repository.fullName, parsed.data.branch)
+          if (!tree.head) {
+            if (parsed.data.bicepSha !== null || parsed.data.canvasSha !== null) {
+              return NextResponse.json({ error: 'The repository is now empty. Reload the group before saving.' }, { status: 409 })
+            }
+            await context.client.updateIacFile(context.repository.fullName, tree.branch, '.cloudblueprint/README.md',
+              '# CloudBlueprint\n\nCanvas designs for IaC groups are stored in this folder. Edit them in CloudBlueprint.\n', null)
+            tree = await context.client.iacTree(context.repository.fullName, parsed.data.branch)
+            if (!tree.head) throw new GitHubApiError(502, 'GitHub did not confirm the repository was initialized. Reload and try again.')
+          }
           const index = indexTree(tree.entries)
-          validatePathAncestors(index, parsed.data.path)
-          const existing = index.get(parsed.data.path)
-          if (existing && (existing.type !== 'blob' || (existing.mode !== '100644' && existing.mode !== '100755'))) {
-            throw new GitHubApiError(422, 'Symlinks and non-regular repository entries cannot be edited.')
+          for (const [path, expected] of [[parsed.data.path, parsed.data.bicepSha], [designPath, parsed.data.canvasSha]] as const) {
+            validatePathAncestors(index, path)
+            const existing = index.get(path)
+            if (existing && (existing.type !== 'blob' || (existing.mode !== '100644' && existing.mode !== '100755'))) {
+              throw new GitHubApiError(422, 'Symlinks and non-regular repository entries cannot be edited.')
+            }
+            if ((expected === null && existing) || (expected !== null && (!existing || existing.sha !== expected))) {
+              return NextResponse.json({ error: `${path} changed on GitHub since you opened this group. Reload it before saving again.` }, { status: 409 })
+            }
           }
-          if (existing && (existing.size === undefined || existing.size > maxIacFileBytes)) {
-            throw new GitHubApiError(existing.size === undefined ? 502 : 413,
-              existing.size === undefined ? 'GitHub returned incomplete file metadata.' : 'IaC files must be no larger than 1 MiB.')
-          }
-          if (parsed.data.sha === null && existing) {
-            return NextResponse.json({ error: 'This file already exists. Reload it before making changes.' }, { status: 409 })
-          }
-          if (parsed.data.sha !== null && (!existing || !shaSchema.safeParse(existing.sha).success || existing.sha !== parsed.data.sha)) {
-            return NextResponse.json({ error: 'This file changed on GitHub. Reload it before saving again.' }, { status: 409 })
-          }
-          const saved = await context.client.updateIacFile(
-            context.repository.fullName, tree.branch, parsed.data.path, parsed.data.content, parsed.data.sha,
-          )
-          return NextResponse.json(saved, { headers: { 'Cache-Control': 'no-store' } })
+          const branch = branchName(parsed.data.path)
+          const commit = await context.client.commitToNewBranch(context.repository.fullName, {
+            parent: tree.head,
+            branch,
+            message: `Update ${parsed.data.path} from the CloudBlueprint canvas`,
+            files: [{ path: parsed.data.path, content: generated.content }, { path: designPath, content: canvasContent }],
+          })
+          const repositoryUrl = `https://github.com/${context.repository.fullName.split('/').map(encodeURIComponent).join('/')}`
+          const compareUrl = `${repositoryUrl}/compare/${encodeURIComponent(tree.branch)}...${encodeURIComponent(branch)}?expand=1`
+          const pullRequest = await context.client.createPullRequest(context.repository.fullName, {
+            base: tree.branch,
+            head: branch,
+            title: `Update ${parsed.data.path} from CloudBlueprint`,
+            body: `Generated by CloudBlueprint from \`${designPath}\`.\n\nReview the Bicep changes before merging. Merging does not deploy infrastructure.`,
+          })
+          return NextResponse.json({ branch, commit, pullRequestUrl: pullRequest?.url ?? null, compareUrl }, { headers: { 'Cache-Control': 'no-store' } })
         }
 
         if (request.method !== 'GET') return NextResponse.json({ error: 'Method not allowed.' }, { status: 405 })
@@ -287,7 +323,7 @@ export function createGitHubHandlers(dependencies: {
             return { path: entry.path, sha: entry.sha }
           }).sort((left, right) => left.path.localeCompare(right.path))
           return NextResponse.json({
-            groups, repositoryId: context.repository.id, installationId: context.repository.installationId, branch: tree.branch,
+            groups, repository: context.repository.fullName, repositoryId: context.repository.id, installationId: context.repository.installationId, branch: tree.branch,
           }, { headers: { 'Cache-Control': 'no-store' } })
         }
 
@@ -300,12 +336,27 @@ export function createGitHubHandlers(dependencies: {
         }
         if (file.size === undefined) throw new GitHubApiError(502, 'GitHub returned incomplete file metadata.')
         if (file.size > maxIacFileBytes) throw new GitHubApiError(413, 'IaC files must be no larger than 1 MiB.')
-        const blob = await context.client.iacBlob(context.repository.fullName, file.sha)
-        if (blob.sha !== file.sha || blob.content.length !== file.size) {
-          throw new GitHubApiError(502, 'GitHub returned inconsistent file contents.')
+        const readText = async (entry: { sha: string; size?: number }) => {
+          const blob = await context.client.iacBlob(context.repository.fullName, entry.sha)
+          if (blob.sha !== entry.sha || blob.content.length !== entry.size) {
+            throw new GitHubApiError(502, 'GitHub returned inconsistent file contents.')
+          }
+          return textFromBlob(blob.content)
+        }
+        const content = await readText(file)
+        const designPath = canvasPath(path)
+        validatePathAncestors(index, designPath)
+        const designFile = index.get(designPath)
+        let canvas: { sha: string; content: string } | null = null
+        if (designFile) {
+          if (designFile.type !== 'blob' || (designFile.mode !== '100644' && designFile.mode !== '100755')) {
+            throw new GitHubApiError(422, 'The canvas file for this group is not a regular file.')
+          }
+          if (designFile.size === undefined || designFile.size > maxIacFileBytes) throw new GitHubApiError(413, 'Canvas files must be no larger than 1 MiB.')
+          canvas = { sha: designFile.sha, content: await readText(designFile) }
         }
         return NextResponse.json({
-          path, sha: file.sha, content: textFromBlob(blob.content),
+          path, sha: file.sha, content, contentHash: sha256(content), canvas,
           repositoryId: context.repository.id, installationId: context.repository.installationId, branch: tree.branch,
         }, { headers: { 'Cache-Control': 'no-store' } })
       } catch (error) {

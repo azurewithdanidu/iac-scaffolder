@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { GitHubPanel, githubAuthorizationMessage } from '@/app/projects/github-panel'
+import { ClaudePanel } from './claude-panel'
+import { CopilotPanel } from './copilot-panel'
 
 interface Profile {
   displayName: string
@@ -19,6 +21,7 @@ export default function ProfilePage() {
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
   const [githubMessage, setGithubMessage] = useState('')
+  const [githubRevision, setGithubRevision] = useState(0)
 
   useEffect(() => {
     const url = new URL(window.location.href)
@@ -136,12 +139,12 @@ export default function ProfilePage() {
             </CardHeader>
             <CardContent>
               {githubMessage && <p role="status" className="text-sm text-gray-700 dark:text-gray-300">{githubMessage}</p>}
-              <GitHubPanel onConnectionChange={() => setGithubMessage('')} />
+              <GitHubPanel onConnectionChange={() => { setGithubMessage(''); setGithubRevision(value => value + 1) }} />
               <div className="mt-6 space-y-4 border-t border-slate-200 pt-6 dark:border-slate-800">
                 <h3 className="font-semibold">AI assistants</h3>
-                <p className="text-sm text-slate-600 dark:text-slate-300">AI connections are planned for later. No credentials or project data are sent to AI providers.</p>
-                <div className="flex items-center justify-between gap-4 text-sm"><span>Claude</span><span className="text-slate-500">Coming soon</span></div>
-                <div className="flex items-center justify-between gap-4 text-sm"><span>GitHub Copilot</span><span className="text-slate-500">Coming soon</span></div>
+                <p className="text-sm text-slate-600 dark:text-slate-300">Connecting a provider does not send project data. Any future AI feature will request your consent before sharing project data.</p>
+                <ClaudePanel />
+                <CopilotPanel key={githubRevision} />
               </div>
             </CardContent>
           </Card>

@@ -37,7 +37,7 @@ export function ProjectsWorkspace() {
           window.sessionStorage.removeItem('github-selected-project')
           const result = new URLSearchParams(window.location.search).get('github')
           if (previous && result && data.projects.some((project: Project) => project.id === previous)) {
-            router.replace(`/projects/${previous}?github=${encodeURIComponent(result)}`)
+            router.replace(`/projects/${previous}/repository?github=${encodeURIComponent(result)}`)
           }
         }
       } catch (error) {

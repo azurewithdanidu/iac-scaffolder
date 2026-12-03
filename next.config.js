@@ -11,7 +11,7 @@ const nextConfig = {
   optimizeFonts: true,
   // Azure App Service specific configuration
   experimental: {
-    serverComponentsExternalPackages: ['better-sqlite3'],
+    serverComponentsExternalPackages: ['better-sqlite3', '@microsoft/copilot-sdk'],
   },
   // Build cache for faster Azure builds
   generateBuildId: async () => {

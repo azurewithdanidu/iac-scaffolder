@@ -1,0 +1,96 @@
+---
+title: Design IaC groups on the canvas
+description: Build Bicep IaC groups visually from Azure Verified Modules, link resources, and save changes through pull requests.
+---
+
+## Overview
+
+Each `main.bicep` file in a linked repository is an IaC group. Open a group to design it on a
+canvas. CloudBlueprint generates `main.bicep` from the canvas and saves both files through a new
+branch and pull request. Nothing is deployed.
+
+## Add resources
+
+Choose **Add resource** to search Azure Verified Modules (AVM). The catalog comes from the
+official AVM Bicep module indexes and lists top-level resource modules and pattern modules.
+Available modules are shown by default; you can include proposed and orphaned modules. Child
+modules, such as blob containers, are configured through their parent module's parameters.
+
+A new resource uses the latest published version. Its form is built from the compiled template of
+that exact version in the public Bicep registry:
+
+* Required and conditional parameters are listed first, using the module's own labels.
+* Optional parameters are under **Advanced settings**.
+* Values use matching inputs, such as choices for allowed values and on, off, or default for
+  booleans. Lists and objects are entered as JSON.
+* Any parameter can use a Bicep expression instead of a fixed value.
+* Secure parameters accept only expressions, so secrets are never stored in the repository.
+
+Changing a resource's version reloads its parameters and flags values that the new version no
+longer accepts.
+
+## Link resources
+
+Drag from a card's handle to another card. CloudBlueprint creates a link only when both modules
+support it, and explains when they cannot be linked.
+
+| Link                    | Between                                                                   | Generates                                                                                                                   |
+|-------------------------|---------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------|
+| Private endpoint        | A module with private endpoint support and a virtual network              | A private endpoint in a subnet, an optional private DNS zone linked to the network, and optionally disabled public access |
+| VNet integration        | App Service or Function App and a virtual network                         | A subnet delegated to `Microsoft.Web/serverFarms` and the app's outbound integration                                        |
+| Managed identity access | A module with a managed identity and a module that accepts role assignments | A system-assigned identity and a role assignment, using a role the target module accepts by name                           |
+
+When two resources support more than one link, such as App Service and a virtual network, choose
+the link type in its panel. You can add both. Links suggest a free subnet range from the virtual
+network's address space. Private endpoints in the same network share a subnet and DNS zone by
+default. Built-in private DNS zone names are known for Storage, Key Vault, App Service, Container
+Registry, SQL Database and Cosmos DB; for other services, enter the private link group ID and an
+existing zone.
+
+Parameters that a link sets are marked in the resource form.
+
+## Existing Bicep
+
+Groups without a canvas file are imported when opened. Modules previously added with the
+CloudBlueprint form appear as cards. All other Bicep is kept exactly as written on a
+**Custom Bicep** card and added after the generated modules.
+
+The canvas file records a hash of the `main.bicep` it generated. If `main.bicep` is later edited
+outside CloudBlueprint, the group warns you and lets you keep the canvas design or start again
+from the current file.
+
+## Ask AI
+
+Choose **Ask AI** to have Claude or GitHub Copilot propose canvas changes from a description. The
+assistant looks up modules and parameters in the AVM catalog, and CloudBlueprint checks each
+proposed change before you apply it. See [AI connections](./ai-connections.md#design-assistant)
+for setup, consent and the data that is shared.
+
+## Check and save
+
+**Check Bicep** compiles the generated template on the server with the Bicep CLI, restoring the
+published modules. Errors are shown on the related card. The server uses the `bicep` command on
+its `PATH`, or the path in `BICEP_PATH`. If the CLI is unavailable, the review explains that the
+check did not run. For safety, the server does not compile templates that use local files,
+`load*()` functions, imports or modules outside the public AVM registry; validate those in your
+repository or pipeline instead.
+
+**Review and save** shows the line changes to `main.bicep`. Saving creates a branch named
+`cloudblueprint/<group>-<timestamp>` with `main.bicep` and
+`.cloudblueprint/groups/<path>.canvas.json`, then opens a pull request into the default branch.
+The save stops if either file changed on GitHub since the group was opened.
+
+Opening a pull request requires the GitHub App permission **Pull requests: read and write**. If it
+is not granted, the branch is still created and CloudBlueprint links to GitHub to open the pull
+request. If the repository is empty, CloudBlueprint first adds `.cloudblueprint/README.md` to the
+default branch, because a pull request needs an existing branch to merge into.
+
+## Limitations
+
+* The canvas shows the default branch. Changes appear after their pull request is merged, and
+  each save opens a new pull request with the complete design.
+* Compilation does not check Azure permissions, quotas, naming availability, or what-if results.
+* Subscription-scope deployments and outputs declared on the canvas are not supported yet. Use
+  custom Bicep for them.
+* Link rules cover the scenarios above. Other connections can be added as custom Bicep or module
+  parameters.
