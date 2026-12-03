@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from 'react'
 import Link from 'next/link'
-import { GitBranch, Github, Settings2 } from 'lucide-react'
+import { Cog, GitBranch, Github, Settings2 } from 'lucide-react'
 import type { Project } from '@/lib/project-store'
 import { IacGroups, type LinkedRepositorySummary } from './iac-groups'
 import { ProjectHeader } from './project-header'
@@ -34,6 +34,10 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             <Link href={`/projects/${project.id}/repository`} onClick={guard}
               className="inline-flex h-9 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800">
               <Settings2 aria-hidden="true" className="h-4 w-4" /> Repository
+            </Link>
+            <Link href={`/projects/${project.id}/settings`} onClick={guard}
+              className="inline-flex h-9 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800">
+              <Cog aria-hidden="true" className="h-4 w-4" /> Settings
             </Link>
           </div>
         </div>

@@ -49,6 +49,8 @@ test('project drafts persist across restarts and remain owned by their creator',
     store = new ProjectStore(path)
     assert.deepEqual(store.list('alice'), [project])
     assert.deepEqual(store.list('bob'), [])
+    assert.deepEqual(store.get('alice', project.id), project)
+    assert.equal(store.get('bob', project.id), undefined)
   } finally {
     store.close()
     rmSync(directory, { recursive: true, force: true })
@@ -77,3 +79,52 @@ test('opening existing projects does not remove previously saved draft data', ()
   }
 })
 
+
+test('project settings update and delete only the owner’s project and clean up linked data', async () => {
+  const { createProjectItemHandlers } = await import('../src/lib/project-api')
+  const { GitHubStore } = await import('../src/lib/github/store')
+  const { AiStore } = await import('../src/lib/ai/store')
+  const directory = mkdtempSync(join(tmpdir(), 'cloudblueprint-settings-test-'))
+  const path = join(directory, 'profiles.sqlite')
+  const projects = new ProjectStore(path)
+  const github = new GitHubStore(path)
+  const ai = new AiStore(path)
+  let user: { id: string } | null = null
+  const handlers = createProjectItemHandlers({ configured: () => true, identity: async () => user, store: () => projects, origin: () => 'http://localhost:3000' })
+  const request = (method: string, body?: object, origin = 'http://localhost:3000') => new Request('http://localhost:3000/api/projects/x', { method, headers: { origin, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  try {
+    const mine = projects.create('alice', { name: 'Mine', description: '' })
+    const other = projects.create('alice', { name: 'Other', description: '' })
+    assert.equal(github.link('alice', mine.id, 15, { id: 24, installationId: 12, fullName: 'example/repo', private: true }), true)
+    assert.equal(github.link('alice', other.id, 15, { id: 25, installationId: 12, fullName: 'example/other', private: true }), true)
+    ai.grantConsent('alice', mine.id, 'claude', false)
+    ai.grantConsent('alice', other.id, 'claude', false)
+
+    assert.equal((await handlers.PATCH(request('PATCH', { name: 'x', description: '' }), mine.id)).status, 401)
+    user = { id: 'bob' }
+    assert.equal((await handlers.PATCH(request('PATCH', { name: 'Hijack', description: '' }), mine.id)).status, 404)
+    assert.equal((await handlers.DELETE(request('DELETE'), mine.id)).status, 404)
+    user = { id: 'alice' }
+    assert.equal((await handlers.PATCH(request('PATCH', { name: 'x', description: '' }, 'https://evil.example'), mine.id)).status, 403)
+    assert.equal((await handlers.PATCH(request('PATCH', { name: '  ', description: '' }), mine.id)).status, 400)
+    assert.equal((await handlers.PATCH(request('PATCH', { name: 'x', description: '', userId: 'bob' }), mine.id)).status, 400)
+    assert.equal((await handlers.PATCH(request('PATCH', { name: 'x', description: '' }), 'not-a-uuid')).status, 404)
+    const updated = await handlers.PATCH(request('PATCH', { name: '  Renamed  ', description: 'New text' }), mine.id)
+    assert.equal(updated.status, 200)
+    assert.deepEqual((await updated.json()).project, { ...mine, name: 'Renamed', description: 'New text' })
+
+    assert.equal((await handlers.DELETE(request('DELETE'), mine.id)).status, 200)
+    assert.equal(projects.get('alice', mine.id), undefined)
+    assert.equal(github.getLink('alice', mine.id), null)
+    assert.deepEqual(ai.getConsents('alice', mine.id), [])
+    assert.equal(projects.get('alice', other.id)?.name, 'Other')
+    assert.equal(github.getLink('alice', other.id)?.fullName, 'example/other')
+    assert.equal(ai.getConsents('alice', other.id).length, 1)
+    assert.equal((await handlers.DELETE(request('DELETE'), mine.id)).status, 404)
+  } finally {
+    ai.close()
+    github.close()
+    projects.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})

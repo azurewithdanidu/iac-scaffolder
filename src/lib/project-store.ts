@@ -47,6 +47,23 @@ export class ProjectStore {
     return project
   }
 
+  update(userId: string, projectId: string, input: { name: string; description: string }): Project | undefined {
+    const result = this.db.prepare('UPDATE projects SET name = ?, description = ? WHERE user_id = ? AND id = ?')
+      .run(input.name, input.description, userId, projectId)
+    return result.changes === 1 ? this.get(userId, projectId) : undefined
+  }
+
+  // Removes the project and the repository link and AI sharing consents that belong to it. Repository contents are never touched.
+  delete(userId: string, projectId: string): boolean {
+    const tables = new Set((this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(row => row.name))
+    return this.db.transaction(() => {
+      if (!this.get(userId, projectId)) return false
+      if (tables.has('github_project_links')) this.db.prepare('DELETE FROM github_project_links WHERE user_id = ? AND project_id = ?').run(userId, projectId)
+      if (tables.has('ai_project_consents')) this.db.prepare('DELETE FROM ai_project_consents WHERE user_id = ? AND project_id = ?').run(userId, projectId)
+      return this.db.prepare('DELETE FROM projects WHERE user_id = ? AND id = ?').run(userId, projectId).changes === 1
+    })()
+  }
+
   close() {
     this.db.close()
   }

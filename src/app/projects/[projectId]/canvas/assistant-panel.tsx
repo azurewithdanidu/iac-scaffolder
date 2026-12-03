@@ -26,10 +26,11 @@ const examples = [
   'What required values are still missing?',
 ]
 
-export function AssistantPanel({ projectId, model, onApply, onClose }: {
+export function AssistantPanel({ projectId, model, onApply, onPreview, onClose }: {
   projectId: string
   model: CanvasModel
   onApply: (canvas: CanvasModel, summary: string) => void
+  onPreview: (canvas: CanvasModel | null) => void
   onClose: () => void
 }) {
   const [providers, setProviders] = useState<Record<Provider, ProviderStatus> | null>(null)
@@ -110,6 +111,11 @@ export function AssistantPanel({ projectId, model, onApply, onClose }: {
   const applied = answer?.results.filter(result => result.applied) ?? []
   const skipped = answer?.results.filter(result => !result.applied) ?? []
   const stale = !!answer && answer.basedOn !== serializeCanvas(model)
+  useEffect(() => {
+    const hasChanges = !!answer && answer.results.some(result => result.applied)
+    onPreview(answer && hasChanges && !stale ? answer.canvas : null)
+  }, [answer, stale, onPreview])
+  useEffect(() => () => onPreview(null), [onPreview])
 
   return (
     <div className="flex h-full flex-col gap-3">

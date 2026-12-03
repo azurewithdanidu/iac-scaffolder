@@ -1,10 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, FileCode2, GitPullRequest, Link2, Loader2, Plus, ShieldCheck, Sparkles } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, LayoutGrid, CheckCircle2, ExternalLink, FileCode2, GitPullRequest, Link2, Loader2, Plus, ShieldCheck, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { CatalogEntry } from '@/lib/avm/schema'
 import { diffLines } from '@/lib/canvas/diff'
+import { autoArrange } from '@/lib/canvas/layout'
+import { previewChanges, type CanvasPreview } from '@/lib/canvas/preview'
 import { generateBicep } from '@/lib/canvas/generate'
 import { importBicep } from '@/lib/canvas/import'
 import { createLink, dnsZoneModule, linkManagedParameters, linkOptions, ruleInfo, type LinkOption } from '@/lib/canvas/links'
@@ -62,6 +64,7 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
   const [palette, setPalette] = useState(false)
   const [assistant, setAssistant] = useState(false)
   const [undoModel, setUndoModel] = useState<CanvasModel | null>(null)
+  const [proposed, setProposed] = useState<CanvasModel | null>(null)
   const [adding, setAdding] = useState<string | null>(null)
   const [versionLists, setVersionLists] = useState<Map<string, string[]>>(new Map())
   const [driftAccepted, setDriftAccepted] = useState(initial.drift === null)
@@ -74,6 +77,7 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
   const [saved, setSaved] = useState<SaveResult | null>(null)
 
   const generated = useMemo(() => generateBicep(model), [model])
+  const preview = useMemo<CanvasPreview | null>(() => proposed ? previewChanges(model, proposed) : null, [model, proposed])
   const issues = useMemo(() => validateCanvas(model, schemas), [model, schemas])
   const errors = issues.filter(issue => issue.level === 'error')
   const warnings = issues.filter(issue => issue.level === 'warning')
@@ -261,6 +265,7 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
         </div>
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => { setPalette(true); setAssistant(false); setSelection(null); setReviewing(false) }}><Plus className="mr-2 h-4 w-4" /> Add resource</Button>
+          <Button type="button" variant="outline" disabled={busy || !!preview || model.resources.length < 2} onClick={() => { const previous = model; change(current => autoArrange(current)); setUndoModel(previous); setNotice('Resources rearranged by their links.') }}><LayoutGrid className="mr-2 h-4 w-4" /> Auto-arrange</Button>
           <Button type="button" variant="outline" disabled={busy} onClick={() => { setAssistant(true); setPalette(false); setSelection(null); setReviewing(false) }}><Sparkles className="mr-2 h-4 w-4 text-violet-600" /> Ask AI</Button>
           <Button type="button" variant="outline" disabled={busy || check?.status === 'running'} onClick={runCheck}>
             {check?.status === 'running' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />} Check Bicep
@@ -319,13 +324,13 @@ export function CanvasEditor({ group, initial, onClose, onDirtyChange }: {
       )}
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px]">
-        <IacCanvas model={model} selection={selection} issueCounts={issueCounts} disabled={busy}
+        <IacCanvas model={preview?.model ?? model} selection={preview ? null : selection} issueCounts={preview ? new Map() : issueCounts} disabled={busy || !!preview} marks={preview ?? undefined}
           onSelect={next => { setSelection(next); if (next) { setPalette(false); setAssistant(false); setReviewing(false) } }}
           onMove={(id, position) => change(current => id === customNodeId ? { ...current, customPosition: position } : { ...current, resources: current.resources.map(resource => resource.id === id ? { ...resource, position } : resource) })}
           onConnect={connect} />
         <fieldset disabled={busy} aria-label="Details panel" className="h-[560px] min-w-0 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-950">
           {assistant ? (
-            <AssistantPanel projectId={group.projectId} model={model} onClose={() => setAssistant(false)}
+            <AssistantPanel projectId={group.projectId} model={model} onPreview={setProposed} onClose={() => setAssistant(false)}
               onApply={(canvas, summary) => {
                 const previous = model
                 change(() => ({ ...canvas, generatedHash: previous.generatedHash }))

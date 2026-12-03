@@ -153,3 +153,39 @@ test('existing groups import CloudBlueprint modules and keep other Bicep as cust
   assert.doesNotMatch(model.customCode, /storage-account/)
   assert.deepEqual(importBicep('').model.resources, [])
 })
+
+test('previews mark added, changed and removed items and keep removed ones visible', async () => {
+  const { previewChanges } = await import('../src/lib/canvas/preview')
+  const current = design()
+  current.links = [{ id: 'old', rule: 'private-endpoint', source: 'storage', target: 'vnet', settings: { subnet: { name: 'snet', addressPrefix: '10.1.1.0/24' }, service: 'blob', dns: { mode: 'none' }, disablePublicAccess: false } }]
+  const proposed: CanvasModel = JSON.parse(JSON.stringify(current))
+  proposed.resources = proposed.resources.filter(item => item.id !== 'app')
+  proposed.resources[1].params.name = { mode: 'value', value: 'renamed' }
+  proposed.resources.push(resource('vault', 'avm/res/key-vault/vault'))
+  proposed.links = [{ id: 'new', rule: 'role-assignment', source: 'storage', target: 'vault', settings: { role: 'Reader', principalOutput: 'systemAssignedMIPrincipalId', principalNullable: true } }]
+  const preview = previewChanges(current, proposed)
+  assert.deepEqual(Object.fromEntries(preview.resources), { storage: 'changed', vault: 'added', app: 'removed' })
+  assert.deepEqual(Object.fromEntries(preview.links), { new: 'added', old: 'removed' })
+  assert.deepEqual(preview.summary, { added: 2, changed: 1, removed: 2 })
+  assert.deepEqual(preview.model.resources.map(item => item.id), ['vnet', 'storage', 'vault', 'app'])
+  assert.equal(current.resources.length, 3)
+  assert.equal(previewChanges(current, current).summary.added + previewChanges(current, current).summary.removed, 0)
+})
+
+test('auto-arrange layers resources by link direction without changing the design', async () => {
+  const { autoArrange } = await import('../src/lib/canvas/layout')
+  const model = design()
+  model.customCode = 'param x string'
+  model.links = [
+    { id: 'a', rule: 'private-endpoint', source: 'storage', target: 'vnet', settings: { subnet: { name: 's' }, dns: { mode: 'none' }, disablePublicAccess: false } },
+    { id: 'b', rule: 'vnet-integration', source: 'app', target: 'vnet', settings: { subnet: { name: 's2' } } },
+    { id: 'loop', rule: 'role-assignment', source: 'vnet', target: 'app', settings: { role: 'Reader', principalOutput: 'x', principalNullable: false } },
+  ]
+  const arranged = autoArrange(model)
+  const at = Object.fromEntries(arranged.resources.map(item => [item.id, item.position]))
+  assert.ok(at.vnet.x > at.storage.x && at.vnet.x > at.app.x)
+  assert.notDeepEqual(at.storage, at.app)
+  assert.equal(arranged.customPosition?.x, 80)
+  assert.deepEqual({ ...arranged, resources: [], customPosition: undefined }, { ...model, resources: [], customPosition: undefined })
+  assert.deepEqual(model.resources.map(item => item.position), [at, at, at].map(() => ({ x: 0, y: 0 })))
+})

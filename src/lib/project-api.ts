@@ -64,3 +64,56 @@ export function createProjectHandlers(dependencies: {
     },
   }
 }
+
+const projectIdSchema = z.string().uuid()
+
+export function createProjectItemHandlers(dependencies: {
+  configured: () => boolean
+  identity: () => Promise<{ id: string } | null>
+  store: () => {
+    update(userId: string, projectId: string, input: { name: string; description: string }): Project | undefined
+    delete(userId: string, projectId: string): boolean
+  }
+  origin: () => string | undefined
+}) {
+  async function authorize(request: Request, projectId: string) {
+    if (!dependencies.configured()) return { response: NextResponse.json({ error: 'Sign-in is not configured.' }, { status: 503 }) }
+    const user = await dependencies.identity()
+    if (!user) return { response: NextResponse.json({ error: 'Please sign in to manage your projects.' }, { status: 401 }) }
+    if (!dependencies.origin() || request.headers.get('origin') !== dependencies.origin()) {
+      return { response: NextResponse.json({ error: 'Request origin is not allowed.' }, { status: 403 }) }
+    }
+    if (!projectIdSchema.safeParse(projectId).success) return { response: NextResponse.json({ error: 'Project not found.' }, { status: 404 }) }
+    return { user }
+  }
+
+  return {
+    async PATCH(request: Request, projectId: string) {
+      try {
+        const auth = await authorize(request, projectId)
+        if (auth.response) return auth.response
+        let body: unknown
+        try { body = await request.json() } catch { body = null }
+        const parsed = projectSchema.safeParse(body)
+        if (!parsed.success) return NextResponse.json({ error: 'Enter a project name of up to 100 characters and a description of up to 300 characters.' }, { status: 400 })
+        const project = dependencies.store().update(auth.user.id, projectId, parsed.data)
+        if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        return NextResponse.json({ project }, { headers: { 'Cache-Control': 'no-store' } })
+      } catch (error) {
+        console.error('Unable to update project:', error)
+        return NextResponse.json({ error: 'Unable to update your project. Please try again.' }, { status: 500 })
+      }
+    },
+    async DELETE(request: Request, projectId: string) {
+      try {
+        const auth = await authorize(request, projectId)
+        if (auth.response) return auth.response
+        if (!dependencies.store().delete(auth.user.id, projectId)) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        return NextResponse.json({ deleted: true }, { headers: { 'Cache-Control': 'no-store' } })
+      } catch (error) {
+        console.error('Unable to delete project:', error)
+        return NextResponse.json({ error: 'Unable to delete your project. Please try again.' }, { status: 500 })
+      }
+    },
+  }
+}

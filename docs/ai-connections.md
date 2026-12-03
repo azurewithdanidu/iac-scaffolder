@@ -59,7 +59,8 @@ selected provider.
    It then proposes changes as structured operations.
 4. The server checks every operation against the module catalog, parameter names, secure
    parameter rules and link rules. Invalid operations are skipped and shown with a reason.
-5. You review the proposal and choose **Apply** or **Discard**. Applying only updates the canvas;
+5. The canvas previews the proposal: new items are marked green, changed items amber and
+   removed items red and dashed. You review it and choose **Apply** or **Discard**. Applying only updates the canvas;
    **Undo** restores the previous design. Checking and saving work as usual.
 
 The assistant cannot save, commit or deploy. Copilot sessions run without file, shell or web

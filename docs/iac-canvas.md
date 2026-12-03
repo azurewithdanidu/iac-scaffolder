@@ -49,6 +49,12 @@ existing zone.
 
 Parameters that a link sets are marked in the resource form.
 
+## Arrange
+
+**Auto-arrange** lays resources out left to right by their links, placing sources before the
+resources they link to. It can be undone from the notice that follows, and the layout is saved
+with the canvas file.
+
 ## Existing Bicep
 
 Groups without a canvas file are imported when opened. Modules previously added with the

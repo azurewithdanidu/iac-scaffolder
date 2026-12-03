@@ -7,18 +7,25 @@ import {
 } from '@xyflow/react'
 import { ruleInfo } from '@/lib/canvas/links'
 import type { CanvasModel } from '@/lib/canvas/model'
+import type { ChangeKind } from '@/lib/canvas/preview'
 import { CustomCodeIcon, moduleIcon } from './canvas/icons'
 import '@xyflow/react/dist/style.css'
 
 export const customNodeId = '__custom__'
 
-type CardData = { title: string; subtitle: string; module: string; errors: number; warnings: number; custom: boolean }
+type CardData = { title: string; subtitle: string; module: string; errors: number; warnings: number; custom: boolean; change?: ChangeKind }
+const changeStyle: Record<ChangeKind, string> = {
+  added: 'border-emerald-500 ring-2 ring-emerald-400/40',
+  changed: 'border-amber-500 ring-2 ring-amber-400/40',
+  removed: 'border-red-500 border-dashed opacity-60',
+}
+const changeLabel: Record<ChangeKind, string> = { added: 'New', changed: 'Changed', removed: 'Removed' }
 type CardNode = Node<CardData, 'card'>
 
 const ResourceCard = memo(function ResourceCard({ data, selected }: NodeProps<CardNode>) {
   const Icon = data.custom ? CustomCodeIcon : moduleIcon(data.module)
   return (
-    <div className={`w-[230px] rounded-2xl border bg-white px-3.5 py-3 text-left shadow-md transition dark:bg-slate-900 ${selected ? 'border-blue-600 ring-2 ring-blue-500/40' : data.errors ? 'border-red-400' : 'border-slate-300 dark:border-slate-600'} ${data.custom ? 'border-dashed' : ''}`}>
+    <div className={`w-[230px] rounded-2xl border bg-white px-3.5 py-3 text-left shadow-md transition dark:bg-slate-900 ${data.change ? changeStyle[data.change] : selected ? 'border-blue-600 ring-2 ring-blue-500/40' : data.errors ? 'border-red-400' : 'border-slate-300 dark:border-slate-600'} ${data.custom ? 'border-dashed' : ''}`}>
       {!data.custom && <Handle type="target" position={Position.Left} className="!h-3 !w-3 !border-2 !border-white !bg-blue-500" />}
       <div className="flex items-center gap-3">
         <span className={`rounded-xl p-2 ${data.custom ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200' : 'bg-blue-50 text-blue-700'}`}><Icon aria-hidden="true" className="h-5 w-5" /></span>
@@ -27,7 +34,8 @@ const ResourceCard = memo(function ResourceCard({ data, selected }: NodeProps<Ca
           <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">{data.subtitle}</span>
         </span>
       </div>
-      {(data.errors > 0 || data.warnings > 0) && (
+      {data.change && <span className={`mb-2 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${data.change === 'added' ? 'bg-emerald-100 text-emerald-800' : data.change === 'changed' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800'}`}>{changeLabel[data.change]}</span>}
+      {(data.errors > 0 || data.warnings > 0) && !data.change && (
         <div className="mt-2 flex gap-1.5 text-[10px] font-semibold">
           {data.errors > 0 && <span className="rounded bg-red-100 px-1.5 py-0.5 text-red-800">{data.errors} to fix</span>}
           {data.warnings > 0 && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">{data.warnings} to check</span>}
@@ -42,11 +50,12 @@ const nodeTypes = { card: ResourceCard }
 
 export interface CanvasSelection { kind: 'resource' | 'link' | 'custom'; id: string }
 
-export function IacCanvas({ model, selection, issueCounts, disabled, onSelect, onMove, onConnect }: {
+export function IacCanvas({ model, selection, issueCounts, disabled, marks, onSelect, onMove, onConnect }: {
   model: CanvasModel
   selection: CanvasSelection | null
   issueCounts: Map<string, { errors: number; warnings: number }>
   disabled: boolean
+  marks?: { resources: Map<string, ChangeKind>; links: Map<string, ChangeKind> }
   onSelect: (selection: CanvasSelection | null) => void
   onMove: (id: string, position: { x: number; y: number }) => void
   onConnect: (source: string, target: string) => void
@@ -65,6 +74,7 @@ export function IacCanvas({ model, selection, issueCounts, disabled, onSelect, o
         errors: issueCounts.get(resource.id)?.errors ?? 0,
         warnings: issueCounts.get(resource.id)?.warnings ?? 0,
         custom: false,
+        change: marks?.resources.get(resource.id),
       },
     }))
     if (model.customCode.trim()) {
@@ -79,7 +89,7 @@ export function IacCanvas({ model, selection, issueCounts, disabled, onSelect, o
       })
     }
     return cards
-  }, [model.resources, model.customCode, model.customPosition, selection, issueCounts])
+  }, [model.resources, model.customCode, model.customPosition, selection, issueCounts, marks])
 
   const [nodes, setNodes] = useState<CardNode[]>(derived)
   useEffect(() => setNodes(derived), [derived])
@@ -87,24 +97,25 @@ export function IacCanvas({ model, selection, issueCounts, disabled, onSelect, o
   const edges = useMemo<Edge[]>(() => model.links.map(link => {
     const selected = selection?.kind === 'link' && selection.id === link.id
     const errors = issueCounts.get(link.id)?.errors ?? 0
-    const color = errors ? '#dc2626' : selected ? '#2563eb' : link.rule === 'role-assignment' ? '#7c3aed' : '#0f766e'
+    const change = marks?.links.get(link.id)
+    const color = change === 'removed' ? '#dc2626' : change === 'added' ? '#059669' : change === 'changed' ? '#d97706' : errors ? '#dc2626' : selected ? '#2563eb' : link.rule === 'role-assignment' ? '#7c3aed' : '#0f766e'
     return {
       id: link.id,
       source: link.source,
       target: link.target,
-      label: ruleInfo[link.rule].label,
+      label: `${change ? `${changeLabel[change]}: ` : ''}${ruleInfo[link.rule].label}`,
       selected,
       ariaLabel: `${ruleInfo[link.rule].label} from ${link.source} to ${link.target}`,
       animated: link.rule === 'private-endpoint',
       zIndex: 1001,
-      style: { stroke: color, strokeWidth: selected ? 3 : 2, ...(link.rule === 'role-assignment' ? { strokeDasharray: '6 4' } : {}) },
+      style: { stroke: color, strokeWidth: selected ? 3 : 2, ...(link.rule === 'role-assignment' || change === 'removed' ? { strokeDasharray: '6 4' } : {}) },
       markerEnd: { type: MarkerType.ArrowClosed, color },
       labelStyle: { fontSize: 11, fontWeight: 600, fill: color },
       labelBgStyle: { fill: '#ffffff', fillOpacity: 0.95 },
       labelBgPadding: [6, 3] as [number, number],
       labelBgBorderRadius: 6,
     }
-  }), [model.links, selection, issueCounts])
+  }), [model.links, selection, issueCounts, marks])
 
   const select = (id: string) => onSelect(id === customNodeId ? { kind: 'custom', id } : { kind: 'resource', id })
 
