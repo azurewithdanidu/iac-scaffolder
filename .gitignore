@@ -8,6 +8,7 @@ node_modules/
 
 # Next.js
 /.next/
+/.next-dev/
 /out/
 next-env.d.ts
 
@@ -30,12 +31,14 @@ yarn-error.log*
 .env.development.local
 .env.test.local
 .env.production.local
+/data/
 
 # Vercel
 .vercel
 
 # TypeScript
 *.tsbuildinfo
+/.cache/
 
 # IDE
 .vscode/
@@ -46,4 +49,4 @@ yarn-error.log*
 
 # OS
 Thumbs.db
-# Note: .github removed from gitignore to allow GitHub Actions workflows
+# Note: .github removed from gitignore to allow GitHub Actions workflows/.deploy.zip

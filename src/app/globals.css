@@ -58,6 +58,14 @@
   }
 }
 
+.iac-canvas .react-flow__controls-button {
+  color: #0f172a;
+}
+
+.iac-canvas .react-flow__edge-textbg {
+  stroke: #e2e8f0;
+}
+
 @layer utilities {
   .animate-in {
     animation: animate-in 0.3s ease-out;
