@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { Cog, GitBranch, Github, Settings2 } from 'lucide-react'
 import type { AccessibleProject } from '@/lib/project-store'
 import { IacGroups, type LinkedRepositorySummary } from './iac-groups'
-import { ProjectHeader } from './project-header'
+import { AppShell } from '@/components/app-shell'
 import { PullRequests } from './pull-requests'
 
 export function ProjectWorkspace({ project }: { project: AccessibleProject }) {
@@ -17,9 +17,8 @@ export function ProjectWorkspace({ project }: { project: AccessibleProject }) {
   const guard = (event: React.MouseEvent) => { if (!canLeave()) event.preventDefault() }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50">
-      <ProjectHeader canLeave={canLeave} />
-      <main className="mx-auto max-w-7xl px-6 py-10">
+    <AppShell project={project} canLeave={canLeave}>
+      <main className="w-full px-6 py-8 lg:px-8">
         <Link href="/projects" onClick={guard} className="text-sm font-medium text-blue-700 hover:underline dark:text-blue-400">Back to projects</Link>
         <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
@@ -48,6 +47,6 @@ export function ProjectWorkspace({ project }: { project: AccessibleProject }) {
         <PullRequests projectId={project.id} refreshKey={prKey} canDecide={project.role === 'admin'} onMerged={() => { setPrKey(value => value + 1); setGroupsKey(value => value + 1) }} />
         <IacGroups key={groupsKey} projectId={project.id} role={project.role} onDirtyChange={setHasUnsavedChanges} onRepositoryChange={setRepository} onSubmitted={() => setPrKey(value => value + 1)} />
       </main>
-    </div>
+    </AppShell>
   )
 }

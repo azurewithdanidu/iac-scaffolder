@@ -3,11 +3,11 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
-import type { Project } from '@/lib/project-store'
+import type { AccessibleProject } from '@/lib/project-store'
 import { GitHubPanel, githubAuthorizationMessage } from '../../github-panel'
-import { ProjectHeader } from '../project-header'
+import { AppShell } from '@/components/app-shell'
 
-export function RepositoryWorkspace({ project }: { project: Project }) {
+export function RepositoryWorkspace({ project }: { project: AccessibleProject }) {
   const [message, setMessage] = useState('')
 
   useEffect(() => {
@@ -21,9 +21,8 @@ export function RepositoryWorkspace({ project }: { project: Project }) {
   }, [])
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50">
-      <ProjectHeader />
-      <main className="mx-auto max-w-3xl px-6 py-10">
+    <AppShell project={project}>
+      <main className="max-w-4xl px-6 py-8 lg:px-8">
         <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1 text-sm font-medium text-blue-700 hover:underline dark:text-blue-400">
           <ArrowLeft aria-hidden="true" className="h-4 w-4" /> Back to {project.name}
         </Link>
@@ -35,6 +34,6 @@ export function RepositoryWorkspace({ project }: { project: Project }) {
         </section>
         <Link href={`/projects/${project.id}`} className="mt-6 inline-flex h-10 items-center rounded-md bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700">Go to IaC groups</Link>
       </main>
-    </div>
+    </AppShell>
   )
 }

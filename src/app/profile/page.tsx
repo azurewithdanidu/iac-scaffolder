@@ -1,8 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import Link from 'next/link'
 import { signIn, signOut } from 'next-auth/react'
+import { AppShell } from '@/components/app-shell'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -89,10 +89,10 @@ export default function ProfilePage() {
   }
 
   return (
-    <main className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 px-4 py-10 dark:from-gray-900 dark:to-gray-800">
-      <div className="mx-auto max-w-xl">
-        <Link href="/projects" className="text-sm text-blue-700 dark:text-blue-300">← Back to projects</Link>
-        <Card className="mt-6">
+    <AppShell>
+    <main className="px-6 py-8 lg:px-8">
+      <div className="max-w-2xl">
+        <Card>
           <CardHeader>
             <CardTitle>Your profile</CardTitle>
             <CardDescription>Sign in with Microsoft Entra External ID to manage your personal preferences.</CardDescription>
@@ -151,5 +151,6 @@ export default function ProfilePage() {
         )}
       </div>
     </main>
+    </AppShell>
   )
 }
