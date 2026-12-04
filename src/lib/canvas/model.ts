@@ -59,11 +59,14 @@ export const roleAssignmentSettings = z.object({
   principalNullable: z.boolean(),
 }).strict()
 
+export const diagnosticSettingsSettings = z.object({ allLogs: z.boolean(), allMetrics: z.boolean() }).strict()
+
 const linkBase = { id: z.string().regex(/^[a-z0-9-]{1,64}$/), source: identifierSchema, target: identifierSchema }
 export const linkSchema = z.discriminatedUnion('rule', [
   z.object({ ...linkBase, rule: z.literal('private-endpoint'), settings: privateEndpointSettings }).strict(),
   z.object({ ...linkBase, rule: z.literal('vnet-integration'), settings: vnetIntegrationSettings }).strict(),
   z.object({ ...linkBase, rule: z.literal('role-assignment'), settings: roleAssignmentSettings }).strict(),
+  z.object({ ...linkBase, rule: z.literal('diagnostic-settings'), settings: diagnosticSettingsSettings }).strict(),
 ])
 export type CanvasLink = z.infer<typeof linkSchema>
 export type LinkRule = CanvasLink['rule']

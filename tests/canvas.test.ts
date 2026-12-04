@@ -18,7 +18,8 @@ const schema = (module: string, parameters: Array<Partial<ModuleSchema['paramete
 const schemas = new Map<string, ModuleSchema>([
   ['avm/res/network/virtual-network@1.0.0', schema('avm/res/network/virtual-network', [{ name: 'name', requirement: 'required' }, { name: 'addressPrefixes', type: 'array', requirement: 'conditional', description: 'Required if `ipamPoolPrefixAllocations` is empty.' }, { name: 'ipamPoolPrefixAllocations', type: 'array', requirement: 'conditional', description: 'Required if `addressPrefixes` is empty.' }, { name: 'subnets', type: 'array' }, { name: 'roleAssignments', type: 'array' }], { roles: ['Network Contributor'] })],
   ['avm/res/storage/storage-account@1.0.0', schema('avm/res/storage/storage-account', [{ name: 'name', requirement: 'required' }, { name: 'privateEndpoints', type: 'array' }, { name: 'publicNetworkAccess', allowedValues: ['Enabled', 'Disabled'] }, { name: 'roleAssignments', type: 'array' }, { name: 'sku', allowedValues: ['Standard_LRS', 'Standard_GRS'] }, { name: 'adminKey', secure: true }], { roles: ['Owner', 'Storage Blob Data Reader'] })],
-  ['avm/res/web/site@1.0.0', schema('avm/res/web/site', [{ name: 'name', requirement: 'required' }, { name: 'kind', requirement: 'required' }, { name: 'privateEndpoints', type: 'array' }, { name: 'virtualNetworkSubnetResourceId' }, { name: 'managedIdentities', type: 'object' }, { name: 'siteConfig', type: 'object', hasDefault: true }], { outputs: [{ name: 'systemAssignedMIPrincipalId', nullable: true }] })],
+  ['avm/res/operational-insights/workspace@1.0.0', schema('avm/res/operational-insights/workspace', [{ name: 'name', requirement: 'required' }])],
+  ['avm/res/web/site@1.0.0', schema('avm/res/web/site', [{ name: 'name', requirement: 'required' }, { name: 'kind', requirement: 'required' }, { name: 'privateEndpoints', type: 'array' }, { name: 'virtualNetworkSubnetResourceId' }, { name: 'managedIdentities', type: 'object' }, { name: 'diagnosticSettings', type: 'array' }, { name: 'siteConfig', type: 'object', hasDefault: true }], { outputs: [{ name: 'systemAssignedMIPrincipalId', nullable: true }] })],
 ])
 const schemaFor = (item: CanvasResource) => schemas.get(`${item.module}@${item.version}`)
 
@@ -188,4 +189,17 @@ test('auto-arrange layers resources by link direction without changing the desig
   assert.equal(arranged.customPosition?.x, 80)
   assert.deepEqual({ ...arranged, resources: [], customPosition: undefined }, { ...model, resources: [], customPosition: undefined })
   assert.deepEqual(model.resources.map(item => item.position), [at, at, at].map(() => ({ x: 0, y: 0 })))
+})
+
+test('diagnostic settings link sends a resource to a Log Analytics workspace', () => {
+  const model = design()
+  model.resources.push(resource('logs', 'avm/res/operational-insights/workspace', { name: { mode: 'value', value: 'log' } }))
+  const [, , app, logs] = model.resources
+  assert.deepEqual(linkOptions(app, logs, schemaFor).map(option => [option.rule, option.source, option.target]), [['diagnostic-settings', 'app', 'logs']])
+  model.links.push(createLink(model, { rule: 'diagnostic-settings', source: 'app', target: 'logs' }, schemaFor))
+  assert.equal(linkManagedParameters(model, 'app').get('diagnosticSettings'), 'Send diagnostics')
+  const generated = generateBicep(model)
+  assert.deepEqual(generated.issues, [])
+  assert.match(generated.content, /workspaceResourceId: logs\.outputs\.resourceId/)
+  assert.match(generated.content, /categoryGroup: 'allLogs'/)
 })

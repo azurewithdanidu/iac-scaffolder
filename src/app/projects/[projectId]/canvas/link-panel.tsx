@@ -51,15 +51,15 @@ export function LinkPanel({ link, model, alternatives, schemaFor, issues, onChan
 }) {
   const source = model.resources.find(resource => resource.id === link.source)
   const target = model.resources.find(resource => resource.id === link.target)
-  const network = link.rule === 'role-assignment' ? undefined : target
+  const network = link.rule === 'private-endpoint' || link.rule === 'vnet-integration' ? target : undefined
   const subnetsValue = network?.params.subnets
   const existingSubnets = subnetsValue?.mode === 'value' && Array.isArray(subnetsValue.value)
     ? subnetsValue.value.flatMap(item => item && typeof item === 'object' && !Array.isArray(item) && typeof item.name === 'string' ? [item.name] : [])
     : []
-  const linkSubnets = model.links.flatMap(item => item.id !== link.id && item.rule !== 'role-assignment' && item.target === link.target && item.settings.subnet.addressPrefix ? [item.settings.subnet.name] : [])
+  const linkSubnets = model.links.flatMap(item => item.id !== link.id && (item.rule === 'private-endpoint' || item.rule === 'vnet-integration') && item.target === link.target && item.settings.subnet.addressPrefix ? [item.settings.subnet.name] : [])
   const knownSubnets = Array.from(new Set([...existingSubnets, ...linkSubnets]))
 
-  const subnetEditor = link.rule !== 'role-assignment' && (
+  const subnetEditor = (link.rule === 'private-endpoint' || link.rule === 'vnet-integration') && (
     <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
       <legend className="px-1 text-xs font-semibold">Subnet in {link.target}</legend>
       {knownSubnets.length > 0 && (
@@ -121,6 +121,18 @@ export function LinkPanel({ link, model, alternatives, schemaFor, issues, onChan
     )
   } else if (link.rule === 'vnet-integration') {
     settings = subnetEditor
+  } else if (link.rule === 'diagnostic-settings') {
+    settings = (
+      <div className="space-y-2">
+        {([['allLogs', 'Send all logs'], ['allMetrics', 'Send all metrics']] as const).map(([key, label]) => (
+          <label key={key} className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={link.settings[key]} onChange={event => onChange({ ...link, settings: { ...link.settings, [key]: event.target.checked } })} className="rounded" />
+            {label}
+          </label>
+        ))}
+        <p className="text-[11px] text-slate-500">Some resources do not offer every category. The Bicep check reports problems before you save.</p>
+      </div>
+    )
   } else if (link.rule === 'role-assignment') {
     const roles = schemaFor(link.target)?.roles ?? [link.settings.role]
     settings = (

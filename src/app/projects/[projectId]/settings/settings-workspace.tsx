@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { AccessibleProject, ProjectMember } from '@/lib/project-store'
 import { ProjectHeader } from '../project-header'
+import { AzureEnvironmentSection } from './azure-environment'
 
 interface Consent { provider: 'claude' | 'copilot'; includeCustomCode: boolean; grantedAt: string }
 const providerNames = { claude: 'Claude', copilot: 'GitHub Copilot' }
@@ -203,6 +204,8 @@ export function SettingsWorkspace({ project }: { project: AccessibleProject }) {
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Connect GitHub and choose where this project’s IaC groups are stored.</p>
           <Link href={`/projects/${project.id}/repository`} className="mt-4 inline-flex h-10 items-center rounded-md border border-slate-300 px-4 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">Manage repository</Link>
         </section>}
+
+        <AzureEnvironmentSection projectId={project.id} isAdmin={isAdmin} />
 
         <section aria-labelledby="ai-heading" className="mt-6 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <h2 id="ai-heading" className="text-lg font-semibold">AI sharing</h2>

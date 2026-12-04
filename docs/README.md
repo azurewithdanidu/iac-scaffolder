@@ -10,6 +10,8 @@ description: Local project workspace with Entra External ID and GitHub connectio
 * Connect a GitHub App and create or link a repository to a project
 * Open a project to design Bicep IaC groups on a canvas with Azure Verified Modules, link
   resources, and save changes through pull requests (see [IaC canvas](iac-canvas.md))
+* Host the platform on Azure with `infra/deploy.sh` (see [Hosting on Azure](azure-hosting.md))
+* Connect a project to an Azure resource group from its settings page
 * Invite admins and developers to a project; developers propose changes as pull requests and an
   admin approves them (see [Team access](team-access.md))
 * Rename or delete a project and review AI sharing from its settings page

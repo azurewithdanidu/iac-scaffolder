@@ -151,6 +151,7 @@ export class ProjectStore {
       if (!this.get(userId, projectId)) return false
       if (tables.has('github_project_links')) this.db.prepare('DELETE FROM github_project_links WHERE project_id = ?').run(projectId)
       if (tables.has('ai_project_consents')) this.db.prepare('DELETE FROM ai_project_consents WHERE project_id = ?').run(projectId)
+      if (tables.has('project_azure_environments')) this.db.prepare('DELETE FROM project_azure_environments WHERE project_id = ?').run(projectId)
       if (tables.has('project_submissions')) this.db.prepare('DELETE FROM project_submissions WHERE project_id = ?').run(projectId)
       this.db.prepare('DELETE FROM project_members WHERE project_id = ?').run(projectId)
       this.db.prepare('DELETE FROM project_invites WHERE project_id = ?').run(projectId)

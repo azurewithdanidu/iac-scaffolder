@@ -1,4 +1,4 @@
-import { appServiceDelegation, dnsZoneModule, vnetModule } from './links'
+import { appServiceDelegation, dnsZoneModule, vnetModule, workspaceModule } from './links'
 import type { CanvasModel, JsonValue } from './model'
 
 export class BicepExpression {
@@ -120,6 +120,15 @@ export function generateBicep(model: CanvasModel): GeneratedBicep {
       if (link.settings.disablePublicAccess) paramsOf(source.id).publicNetworkAccess = 'Disabled'
     } else if (link.rule === 'vnet-integration') {
       paramsOf(source.id).virtualNetworkSubnetResourceId = subnetId(target.id, link.settings.subnet.name)
+    } else if (link.rule === 'diagnostic-settings') {
+      if (target.module !== workspaceModule) {
+        issues.push({ target: link.id, message: 'Diagnostics must be sent to a Log Analytics workspace.' })
+        continue
+      }
+      const setting: Record<string, BicepValue> = { name: `${source.id}-diagnostics`, workspaceResourceId: new BicepExpression(`${target.id}.outputs.resourceId`) }
+      if (link.settings.allLogs) setting.logCategoriesAndGroups = [{ categoryGroup: 'allLogs' }]
+      if (link.settings.allMetrics) setting.metricCategories = [{ category: 'AllMetrics' }]
+      arrayParam(source.id, 'diagnosticSettings', link.id)?.push(setting)
     } else {
       const identity = objectParam(source.id, 'managedIdentities', link.id)
       if (identity) identity.systemAssigned = true

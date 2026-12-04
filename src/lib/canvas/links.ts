@@ -3,6 +3,7 @@ import type { CanvasLink, CanvasModel, CanvasResource, LinkRule } from './model'
 
 export const vnetModule = 'avm/res/network/virtual-network'
 export const dnsZoneModule = 'avm/res/network/private-dns-zone'
+export const workspaceModule = 'avm/res/operational-insights/workspace'
 export const appServiceDelegation = 'Microsoft.Web/serverFarms'
 
 // Well-known private link group IDs and DNS zones for Azure public cloud.
@@ -25,6 +26,7 @@ export const privateLinkServices: Record<string, Record<string, string>> = {
 export const ruleInfo: Record<LinkRule, { label: string; description: string }> = {
   'private-endpoint': { label: 'Private endpoint', description: 'Connects the resource privately through a subnet in the virtual network.' },
   'vnet-integration': { label: 'VNet integration', description: 'Routes the app’s outbound traffic through a delegated subnet.' },
+  'diagnostic-settings': { label: 'Send diagnostics', description: 'Sends the resource’s logs and metrics to a Log Analytics workspace.' },
   'role-assignment': { label: 'Managed identity access', description: 'Enables a system-assigned identity and grants it a role on the target.' },
 }
 
@@ -51,6 +53,11 @@ export function linkOptions(first: CanvasResource, second: CanvasResource, schem
     if (hasParameter(identitySchema, 'managedIdentities') && identitySchema?.outputs.some(output => output.name === 'systemAssignedMIPrincipalId') &&
         !!targetSchema && hasParameter(targetSchema, 'roleAssignments') && targetSchema.roles.length > 0 && target.module !== vnetModule) {
       options.push({ rule: 'role-assignment', source: identity.id, target: target.id })
+    }
+  }
+  for (const [source, workspace] of [[first, second], [second, first]]) {
+    if (workspace.module === workspaceModule && source.module !== workspaceModule && hasParameter(schemaFor(source), 'diagnosticSettings')) {
+      options.push({ rule: 'diagnostic-settings', source: source.id, target: workspace.id })
     }
   }
   return options
@@ -88,6 +95,7 @@ export function createLink(model: CanvasModel, option: LinkOption, schemaFor: Sc
   const target = model.resources.find(resource => resource.id === option.target)
   if (!source || !target) throw new Error('Both resources must exist before they can be linked.')
   const id = uniqueLinkId(model, option.rule, option.source, option.target)
+  if (option.rule === 'diagnostic-settings') return { id, rule: 'diagnostic-settings', source: source.id, target: target.id, settings: { allLogs: true, allMetrics: true } }
   if (option.rule === 'role-assignment') {
     const roles = schemaFor(target)?.roles ?? []
     const role = preferredRoles.find(item => roles.includes(item)) ?? roles.find(item => !privilegedRoles.has(item)) ?? roles[0] ?? 'Reader'
@@ -127,6 +135,7 @@ export function linkManagedParameters(model: CanvasModel, resourceId: string): M
     }
     if (link.rule === 'vnet-integration' && link.source === resourceId) managed.set('virtualNetworkSubnetResourceId', label)
     if ((link.rule === 'private-endpoint' || link.rule === 'vnet-integration') && link.target === resourceId) managed.set('subnets', `${label} subnets`)
+    if (link.rule === 'diagnostic-settings' && link.source === resourceId) managed.set('diagnosticSettings', label)
     if (link.rule === 'role-assignment' && link.source === resourceId) managed.set('managedIdentities', label)
     if (link.rule === 'role-assignment' && link.target === resourceId) managed.set('roleAssignments', label)
   }

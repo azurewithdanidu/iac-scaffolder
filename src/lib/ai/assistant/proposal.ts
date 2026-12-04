@@ -10,7 +10,7 @@ const parameterInput = z.union([
   z.object({ expression: z.string().trim().min(1).max(2000).regex(/^[^\r\n]+$/) }).strict(),
 ])
 const parameters = z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,79}$/), parameterInput)
-const rule = z.enum(['private-endpoint', 'vnet-integration', 'role-assignment'])
+const rule = z.enum(['private-endpoint', 'vnet-integration', 'role-assignment', 'diagnostic-settings'])
 
 export const operationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('add_resource'), id: identifierSchema, module: z.string(), version: z.string().optional(), params: parameters.optional() }).strict(),
@@ -56,7 +56,7 @@ export const proposalJsonSchema = {
           unset: { type: 'array', items: { type: 'string' }, description: 'Parameter names to clear (update_resource).' },
           source: { type: 'string', description: 'Link source resource id.' },
           target: { type: 'string', description: 'Link target resource id.' },
-          rule: { type: 'string', enum: ['private-endpoint', 'vnet-integration', 'role-assignment'] },
+          rule: { type: 'string', enum: ['private-endpoint', 'vnet-integration', 'role-assignment', 'diagnostic-settings'] },
           subnetName: { type: 'string' },
           subnetAddressPrefix: { type: 'string', description: 'CIDR for a new subnet, e.g. 10.0.1.0/24.' },
           service: { type: 'string', description: 'Private link group ID, e.g. blob.' },
@@ -171,7 +171,7 @@ export async function applyProposal(model: CanvasModel, rawOperations: unknown[]
         if (!option) { fail(`These resources do not support ${operation.rule ? ruleInfo[operation.rule].label.toLowerCase() : 'a link'}.`); continue }
         if (next.links.some(link => link.rule === option.rule && link.source === option.source && link.target === option.target)) { fail('This link already exists.'); continue }
         let link: CanvasLink = createLink(next, option, schemaFor)
-        if (link.rule !== 'role-assignment' && (operation.subnetName || operation.subnetAddressPrefix)) {
+        if ((link.rule === 'private-endpoint' || link.rule === 'vnet-integration') && (operation.subnetName || operation.subnetAddressPrefix)) {
           const subnet = subnetSchema.safeParse({ name: operation.subnetName ?? link.settings.subnet.name, ...(operation.subnetAddressPrefix ? { addressPrefix: operation.subnetAddressPrefix } : {}) })
           if (!subnet.success) { fail('The subnet name or address range is not valid.'); continue }
           link = { ...link, settings: { ...link.settings, subnet: subnet.data } } as CanvasLink
@@ -221,6 +221,7 @@ Rules:
 - Do not set privateEndpoints, subnets, virtualNetworkSubnetResourceId, managedIdentities, roleAssignments or publicNetworkAccess directly. Use links instead:
   - private-endpoint: a resource whose module has a privateEndpoints parameter, linked with a virtual network (avm/res/network/virtual-network). Creates a subnet, private endpoint and private DNS zone.
   - vnet-integration: a resource with a virtualNetworkSubnetResourceId parameter (for example avm/res/web/site) linked with a virtual network.
+  - diagnostic-settings: a resource with a diagnosticSettings parameter linked with an avm/res/operational-insights/workspace (source is the resource, target the workspace).
   - role-assignment: source has a managedIdentities parameter, target accepts roleAssignments; role must be one of the target's roles from get_module.
 - Give a virtual network an addressPrefixes value before linking it, such as ["10.0.0.0/16"].
 - Use short, unique camelCase resource ids. Reference other resources with expressions such as plan.outputs.resourceId.

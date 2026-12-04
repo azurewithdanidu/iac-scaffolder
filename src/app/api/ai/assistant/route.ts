@@ -7,6 +7,7 @@ import { getAvmCatalog } from '@/lib/avm/catalog'
 import { GitHubClient } from '@/lib/github/client'
 import { getGitHubConfig } from '@/lib/github/config'
 import { getGitHubStore } from '@/lib/github/store'
+import { rateLimited } from '@/lib/rate-limit'
 import { getProjectStore } from '@/lib/project-store'
 
 export const dynamic = 'force-dynamic'
@@ -27,4 +28,4 @@ const handlers = createAssistantHandlers({
 })
 
 export const GET = handlers.GET
-export const POST = handlers.POST
+export const POST = rateLimited('assistant', 10, 60_000, getCurrentIdentity, handlers.POST)
