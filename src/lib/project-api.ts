@@ -4,13 +4,14 @@ import type { Project } from './project-store'
 
 interface ProjectRepository {
   list(userId: string): Array<Project & { role?: string; owner?: boolean }>
-  create(userId: string, input: { name: string; description: string }): Project
+  create(userId: string, input: { name: string; description: string }, organizationId?: string): Project | null
 }
 
 const projectSchema = z.object({
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().max(300),
 }).strict()
+const newProjectSchema = projectSchema.extend({ organizationId: z.string().uuid().optional() }).strict()
 
 export function createProjectHandlers(dependencies: {
   configured: () => boolean
@@ -51,11 +52,13 @@ export function createProjectHandlers(dependencies: {
         } catch {
           return NextResponse.json({ error: 'Invalid project data.' }, { status: 400 })
         }
-        const parsed = projectSchema.safeParse(body)
+        const parsed = newProjectSchema.safeParse(body)
         if (!parsed.success) {
           return NextResponse.json({ error: 'Enter a project name of up to 100 characters and a description of up to 300 characters.' }, { status: 400 })
         }
-        const project = dependencies.store().create(result.user.id, parsed.data)
+        const { organizationId, ...details } = parsed.data
+        const project = dependencies.store().create(result.user.id, details, organizationId)
+        if (!project) return NextResponse.json({ error: 'You are not a member of this organization.' }, { status: 403 })
         return NextResponse.json({ project }, { status: 201, headers: { 'Cache-Control': 'no-store' } })
       } catch (error) {
         console.error('Unable to create project:', error)
@@ -129,6 +132,8 @@ interface MemberRepository {
   removeMember(projectId: string, userId: string): boolean
   previewInvite(token: string): { projectName: string; role: 'admin' | 'developer' } | undefined
   acceptInvite(userId: string, displayName: string, token: string): { projectId: string; role: 'admin' | 'developer' } | 'invalid' | 'already-member'
+  previewOrganizationInvite?(token: string): { organizationName: string; role: 'admin' | 'member' } | undefined
+  acceptOrganizationInvite?(userId: string, displayName: string, token: string): { organizationId: string; role: 'admin' | 'member' } | 'invalid' | 'already-member'
 }
 
 export function createMemberHandlers(dependencies: {
@@ -204,16 +209,25 @@ export function createMemberHandlers(dependencies: {
     async preview(request: Request, token: string) {
       const auth = await authorize(request, false)
       if (auth.response) return auth.response
-      const invite = /^[A-Za-z0-9_-]{20,80}$/.test(token) ? dependencies.store().previewInvite(token) : undefined
-      if (!invite) return NextResponse.json({ error: 'This invitation is invalid, expired or already used.' }, { status: 404 })
-      return NextResponse.json(invite, { headers: noStore })
+      const valid = /^[A-Za-z0-9_-]{20,80}$/.test(token)
+      const invite = valid ? dependencies.store().previewInvite(token) : undefined
+      if (invite) return NextResponse.json({ kind: 'project', ...invite }, { headers: noStore })
+      const organization = valid ? dependencies.store().previewOrganizationInvite?.(token) : undefined
+      if (!organization) return NextResponse.json({ error: 'This invitation is invalid, expired or already used.' }, { status: 404 })
+      return NextResponse.json({ kind: 'organization', ...organization }, { headers: noStore })
     },
     async accept(request: Request) {
       const auth = await authorize(request, true)
       if (auth.response) return auth.response
       const parsed = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{20,80}$/) }).strict().safeParse(await bodyOf(request))
       if (!parsed.success) return NextResponse.json({ error: 'This invitation is invalid, expired or already used.' }, { status: 404 })
-      const result = dependencies.store().acceptInvite(auth.user.id, auth.user.name || 'Project member', parsed.data.token)
+      const store = dependencies.store()
+      const result = store.acceptInvite(auth.user.id, auth.user.name || 'Project member', parsed.data.token)
+      if (result === 'invalid' && store.acceptOrganizationInvite) {
+        const joined = store.acceptOrganizationInvite(auth.user.id, auth.user.name || 'Organization member', parsed.data.token)
+        if (joined === 'already-member') return NextResponse.json({ error: 'You are already a member of this organization.' }, { status: 409 })
+        if (joined !== 'invalid') return NextResponse.json(joined, { headers: noStore })
+      }
       if (result === 'invalid') return NextResponse.json({ error: 'This invitation is invalid, expired or already used.' }, { status: 404 })
       if (result === 'already-member') return NextResponse.json({ error: 'You already have access to this project.' }, { status: 409 })
       return NextResponse.json(result, { headers: noStore })

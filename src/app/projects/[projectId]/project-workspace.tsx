@@ -23,6 +23,7 @@ export function ProjectWorkspace({ project }: { project: AccessibleProject }) {
         <Link href="/projects" onClick={guard} className="text-sm font-medium text-blue-700 hover:underline dark:text-blue-400">Back to projects</Link>
         <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
+            <p className="text-sm text-slate-500 dark:text-slate-400">{project.organizationName}</p>
             <h1 className="text-3xl font-semibold tracking-tight">{project.name} <span className="ml-2 rounded-full bg-slate-200 px-2 py-0.5 align-middle text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">{project.role === 'admin' ? 'Admin' : 'Developer'}</span></h1>
             <p className="mt-2 text-slate-600 dark:text-slate-300">{project.description || 'No description added.'}</p>
           </div>

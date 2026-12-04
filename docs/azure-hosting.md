@@ -32,6 +32,10 @@ Secrets stay in Key Vault. GitHub user tokens in the database are encrypted with
 3. The script deploys the infrastructure, stores secrets, zips the tracked source and deploys it. the app is built locally with production dependencies, because App Service builds are slow and block native install scripts, and `startup.sh` installs the pinned Bicep CLI (v0.49.2) onto persistent storage the first time it starts.
 4. Check `https://<site>.azurewebsites.net/api/health`.
 
+## Automatic deployment
+
+`.github/workflows/deploy.yml` builds, tests and deploys to the web app on every push to `main`, and can be run by hand from the Actions tab. It signs in to Azure with a federated credential (no stored password) for the app registration `cloudblueprint-github-deploy`, which has only **Website Contributor** on the web app. The repository secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` identify it. The credential is limited to the `main` branch of this repository, so other branches cannot deploy. The job succeeds only when `https://azureblueprints.net/api/health` answers.
+
 ## After the first deployment
 
 - Add `https://<site>/api/auth/callback/entra-external-id` (and your sign-in redirect) to the Entra External ID app registration.

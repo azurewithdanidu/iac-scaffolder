@@ -1,0 +1,15 @@
+import { getAuthOptions, getCurrentIdentity } from '@/lib/auth'
+import { createOrganizationHandlers } from '@/lib/organization-api'
+import { getProjectStore } from '@/lib/project-store'
+
+export const dynamic = 'force-dynamic'
+
+const handlers = createOrganizationHandlers({
+  configured: () => getAuthOptions() !== null,
+  identity: getCurrentIdentity,
+  store: getProjectStore,
+  origin: () => process.env.NEXTAUTH_URL ? new URL(process.env.NEXTAUTH_URL).origin : undefined,
+})
+
+export const GET = handlers.list
+export const POST = handlers.create

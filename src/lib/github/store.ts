@@ -89,8 +89,34 @@ export class GitHubStore {
 
   projectRole(userId: string, projectId: string): 'admin' | 'developer' | null {
     if (this.db.prepare('SELECT 1 FROM projects WHERE user_id = ? AND id = ?').get(userId, projectId)) return 'admin'
+    try {
+      const orgRole = this.db.prepare(`
+        SELECT m.role FROM projects p JOIN organization_members m ON m.organization_id = p.org_id AND m.user_id = ? WHERE p.id = ?
+      `).get(userId, projectId) as { role: string } | undefined
+      if (orgRole && (orgRole.role === 'owner' || orgRole.role === 'admin')) return 'admin'
+    } catch {
+      // Organization tables are created by the project store.
+    }
     const member = this.db.prepare('SELECT role FROM project_members WHERE user_id = ? AND project_id = ?').get(userId, projectId) as { role: 'admin' | 'developer' } | undefined
     return member?.role ?? null
+  }
+
+  // One organization uses one GitHub installation; the first linked repository fixes it.
+  organizationInstallation(projectId: string): number | null {
+    try {
+      const row = this.db.prepare('SELECT o.github_installation_id AS id FROM projects p JOIN organizations o ON o.id = p.org_id WHERE p.id = ?').get(projectId) as { id: number | null } | undefined
+      return row?.id ?? null
+    } catch {
+      return null
+    }
+  }
+
+  bindOrganizationInstallation(projectId: string, installationId: number) {
+    try {
+      this.db.prepare('UPDATE organizations SET github_installation_id = ? WHERE github_installation_id IS NULL AND id = (SELECT org_id FROM projects WHERE id = ?)').run(installationId, projectId)
+    } catch {
+      // Organization tables are created by the project store.
+    }
   }
 
   getProjectLink(projectId: string) {
@@ -142,12 +168,13 @@ export class GitHubStore {
   }
 
   link(userId: string, projectId: string, githubId: number, repository: GitHubRepository): boolean {
+    if (this.projectRole(userId, projectId) !== 'admin') return false
     const result = this.db.prepare(`
       INSERT INTO github_project_links (project_id, user_id, github_id, installation_id, repository_id, full_name, is_private)
-      SELECT id, user_id, ?, ?, ?, ?, ? FROM projects WHERE id = ? AND user_id = ?
+      SELECT id, ?, ?, ?, ?, ?, ? FROM projects WHERE id = ?
       ON CONFLICT(project_id) DO UPDATE SET github_id = excluded.github_id, installation_id = excluded.installation_id,
         repository_id = excluded.repository_id, full_name = excluded.full_name, is_private = excluded.is_private
-    `).run(githubId, repository.installationId, repository.id, repository.fullName, Number(repository.private), projectId, userId)
+    `).run(userId, githubId, repository.installationId, repository.id, repository.fullName, Number(repository.private), projectId)
     return result.changes === 1
   }
 

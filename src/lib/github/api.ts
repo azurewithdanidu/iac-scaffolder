@@ -195,7 +195,8 @@ export function createGitHubHandlers(dependencies: {
         if (!role) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
         if (role !== 'admin') return NextResponse.json({ error: 'Only project admins can manage the repository.', code: 'admin-required' }, { status: 403 })
         const { connection, client } = await verifiedConnection(auth.user.id, auth.config)
-        const repositories = await client.repositories()
+        const bound = store.organizationInstallation(projectId)
+        const repositories = (await client.repositories()).filter(item => bound === null || item.installationId === bound)
         const link = store.getLink(auth.user.id, projectId)
         const linked = link ? {
           ...link,
@@ -221,11 +222,16 @@ export function createGitHubHandlers(dependencies: {
         const role = store.projectRole(auth.user.id, projectId)
         if (!role) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
         if (role !== 'admin') return NextResponse.json({ error: 'Only project admins can manage the repository.', code: 'admin-required' }, { status: 403 })
+        const bound = store.organizationInstallation(projectId)
+        if (bound !== null && bound !== installationId) {
+          return NextResponse.json({ error: 'This organization already uses a different GitHub installation. Choose a repository from that installation.', code: 'installation-mismatch' }, { status: 409 })
+        }
         const { connection, client } = await verifiedConnection(auth.user.id, auth.config)
         const repositories = await client.repositories()
         const repository = repositories.find(item => item.id === repositoryId && item.installationId === installationId)
         if (!repository) return NextResponse.json({ error: 'Repository is unavailable or access has been revoked.' }, { status: 403 })
         if (!store.link(auth.user.id, projectId, connection.githubId, repository)) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
+        store.bindOrganizationInstallation(projectId, installationId)
         return NextResponse.json({ repository }, { headers: { 'Cache-Control': 'no-store' } })
       } catch (error) {
         return fail(error)

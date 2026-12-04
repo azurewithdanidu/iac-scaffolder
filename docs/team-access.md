@@ -3,14 +3,31 @@ title: Team access and approvals
 description: Invite admins and developers to a project and approve proposed changes.
 ---
 
-## Roles
+## Organizations
+
+Every project belongs to an organization. Organization roles sit above project roles:
+
+| Role   | Can do |
+|--------|--------|
+| Owner  | Everything an admin can, plus delete the organization (only when it has no projects) |
+| Admin  | Open and manage every project in the organization, invite people, change roles |
+| Member | Create projects (and own them), and see the other projects they are added to, with that project's role |
+
+Each person gets a personal workspace automatically, and projects that existed before organizations were
+moved into their creator's personal workspace. Create more organizations from the Projects page, then use
+the organization page to rename it, see its projects and invite admins or members with a single-use link
+(72 hours). Any member can create a project in it and becomes that project's owner. One organization uses one GitHub installation: the first linked repository fixes it, and later projects can only link repositories from that installation. All of this is stored in CloudBlueprint's
+own database, not in Entra groups, because people can belong to several organizations and every request
+needs a fast role check. Entra remains the sign-in provider.
+
+## Project roles
 
 | Role      | Can do                                                                                                              |
 |-----------|---------------------------------------------------------------------------------------------------------------------|
 | Admin     | Everything a developer can, plus link the repository, manage members, approve or reject changes, rename the project |
 | Developer | Open groups, design on the canvas, use the assistant, and propose changes as pull requests                          |
 
-The person who creates a project is its owner and is always an admin. Only the owner can delete the
+The person who creates a project is its owner and is always an admin, and organization admins are admins of every project in their organization. Only the owner can delete the
 project. Roles are enforced on the server for every request, not only in the interface.
 
 ## Invite people

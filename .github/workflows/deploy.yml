@@ -1,0 +1,79 @@
+name: Build and deploy CloudBlueprint
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  RESOURCE_GROUP: cloud-blueprints-rg
+  APP_NAME: cloudblueprint-ytpo2w7tz7xlg
+  HEALTH_URL: https://azureblueprints.net/api/health
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+
+      - name: Install, test and build
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          NODE_ENV=production npm run build
+          npm prune --omit=dev
+          rm -rf .next/cache
+
+      - name: Create deployment package
+        run: zip -q -r release.zip . -x '.git/*' '.github/*' 'data/*' 'tests/*' 'docs/*' 'infra/*'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release.zip
+          retention-days: 7
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # The build runs here because App Service builds are slow and block native install scripts.
+      - name: Deploy package
+        run: |
+          az webapp deploy --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
+            --src-path release.zip --type zip --clean true --timeout 900000 \
+            || echo "Deploy call timed out; the health check decides the result."
+
+      - name: Wait for the site to be healthy
+        run: |
+          for attempt in $(seq 1 40); do
+            if curl -fsS -m 20 "$HEALTH_URL" | grep -q '"ok"'; then echo "Healthy"; exit 0; fi
+            sleep 15
+          done
+          echo "Site did not become healthy" >&2
+          exit 1
