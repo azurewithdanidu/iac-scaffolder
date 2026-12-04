@@ -7,7 +7,7 @@ import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { AccessibleProject, ProjectMember } from '@/lib/project-store'
-import { ProjectHeader } from '../project-header'
+import { AppShell } from '@/components/app-shell'
 import { AzureEnvironmentSection } from './azure-environment'
 
 interface Consent { provider: 'claude' | 'copilot'; includeCustomCode: boolean; grantedAt: string }
@@ -135,9 +135,8 @@ export function SettingsWorkspace({ project }: { project: AccessibleProject }) {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50">
-      <ProjectHeader />
-      <main className="mx-auto max-w-3xl px-6 py-10">
+    <AppShell project={project}>
+      <main className="max-w-4xl px-6 py-8 lg:px-8">
         <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1 text-sm font-medium text-blue-700 hover:underline dark:text-blue-400"><ArrowLeft aria-hidden="true" className="h-4 w-4" /> Back to {saved.name}</Link>
         <h1 className="mt-4 text-3xl font-semibold tracking-tight">Project settings</h1>
 
@@ -235,6 +234,6 @@ export function SettingsWorkspace({ project }: { project: AccessibleProject }) {
           </div>
         </section>}
       </main>
-    </div>
+    </AppShell>
   )
 }

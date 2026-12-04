@@ -3,11 +3,10 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { signOut } from 'next-auth/react'
-import { Boxes, Folder, Plus, ArrowRight } from 'lucide-react'
+import { Folder, Plus, ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { ThemeToggle } from '@/components/theme-toggle'
+import { AppShell } from '@/components/app-shell'
 import type { AccessibleProject as Project, OrganizationSummary } from '@/lib/project-store'
 
 export function ProjectsWorkspace() {
@@ -105,21 +104,8 @@ export function ProjectsWorkspace() {
   const groups = organizations.map(organization => ({ organization, projects: projects.filter(project => project.organizationId === organization.id) }))
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50">
-      <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <Link href="/projects" className="flex items-center gap-2 font-semibold">
-            <Boxes aria-hidden="true" className="h-6 w-6 text-blue-600 dark:text-blue-400" /> CloudBlueprint
-          </Link>
-          <div className="flex items-center gap-3">
-            <Link href="/profile" className="text-sm font-medium text-slate-600 hover:text-blue-600 dark:text-slate-300">Profile</Link>
-            <ThemeToggle />
-            <Button variant="outline" size="sm" onClick={() => signOut({ callbackUrl: '/' })}>Sign out</Button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-6xl px-6 py-12">
+    <AppShell>
+      <main className="w-full px-6 py-8 lg:px-8">
         <div className="flex flex-wrap items-start justify-between gap-6">
           <div>
             <p className="text-sm font-medium text-blue-600 dark:text-blue-400">Your workspace</p>
@@ -220,6 +206,6 @@ export function ProjectsWorkspace() {
           ))}
         </section>
       </main>
-    </div>
+    </AppShell>
   )
 }

@@ -7,7 +7,7 @@ import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { Organization, OrganizationMember, OrganizationRole } from '@/lib/project-store'
-import { ProjectHeader } from '@/app/projects/[projectId]/project-header'
+import { AppShell } from '@/components/app-shell'
 
 const roleNames: Record<OrganizationRole, string> = { owner: 'Owner', admin: 'Admin', member: 'Member' }
 const card = 'mt-6 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900'
@@ -79,9 +79,8 @@ export function OrganizationWorkspace({ organization, role }: { organization: Or
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50">
-      <ProjectHeader />
-      <main className="mx-auto max-w-3xl px-6 py-10">
+    <AppShell>
+      <main className="max-w-4xl px-6 py-8 lg:px-8">
         <Link href="/projects" className="inline-flex items-center gap-1 text-sm font-medium text-blue-700 hover:underline dark:text-blue-400"><ArrowLeft aria-hidden="true" className="h-4 w-4" /> Projects</Link>
         <h1 className="mt-4 text-3xl font-semibold tracking-tight">{organization.name}</h1>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
@@ -166,6 +165,6 @@ export function OrganizationWorkspace({ organization, role }: { organization: Or
           </section>
         )}
       </main>
-    </div>
+    </AppShell>
   )
 }
