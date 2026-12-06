@@ -4,7 +4,25 @@ import { defaultParameterSet, type CanvasLink, type CanvasModel, type JsonValue,
 export type LeafType = 'string' | 'int' | 'bool' | 'array' | 'object'
 
 // One parameter the generated template declares, with the key its values are stored under.
-export interface DeclaredParameter { key: string; symbol: string; type: LeafType; secure: boolean; owner: string; description: string }
+export interface DeclaredParameter {
+  key: string
+  symbol: string
+  type: LeafType
+  secure: boolean
+  owner: string
+  description: string
+  // The design sets this value itself (otherwise the template default applies).
+  explicit?: boolean
+  // The module's default for this value, written as the parameter's default in main.bicep.
+  defaultValue?: JsonValue
+  // A default that is a Bicep expression, such as resourceGroup().location.
+  defaultExpression?: string
+  nullable?: boolean
+  // The module's default for the whole parameter this value belongs to; the starting point when a default is first overridden.
+  wholeDefault?: JsonValue
+  // The value in the primary parameter file: the design's value, else the default.
+  primaryValue?: JsonValue
+}
 export interface Leaf { path: string[]; type: LeafType; value: JsonValue }
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -114,10 +132,16 @@ export function baseValues(model: CanvasModel): Map<string, { value: JsonValue; 
 }
 
 // The design as one parameter set sees it: primary values come from the design, others override them.
-export function applySet(model: CanvasModel, setId: string | undefined): CanvasModel {
+export function applySet(model: CanvasModel, setId: string | undefined, declared: DeclaredParameter[] = []): CanvasModel {
   const index = setId ? indexOfSet(model, setId) : -1
   if (index <= 0 || !model.parameterSets) return model
   const overrides = model.parameterSets[index].values
+  const view = applyExplicit(model, overrides)
+  // Overrides of values the design leaves at the template default become explicit values in this file's view.
+  return declared.reduce((current, item) => !item.explicit && overrides[item.key] !== undefined && matchesLeaf(overrides[item.key], item.type) ? setLeafInDesign(current, item, overrides[item.key]) : current, view)
+}
+
+function applyExplicit(model: CanvasModel, overrides: Record<string, JsonValue>): CanvasModel {
   return {
     ...model,
     resources: model.resources.map(resource => ({
@@ -147,6 +171,22 @@ export function matchesLeaf(value: JsonValue, type: LeafType): boolean {
   return isPlainObject(value)
 }
 
+// The value of a parameter in one file: the file's own override, else the primary file's value (or the template default).
+export function valueIn(model: CanvasModel, item: DeclaredParameter, setId: string): JsonValue | undefined {
+  const index = indexOfSet(model, setId)
+  const override = index > 0 ? model.parameterSets?.[index].values[item.key] : undefined
+  return override !== undefined ? override : item.primaryValue
+}
+
+export type ValueSource = 'override' | 'set' | 'default' | 'optional' | 'missing'
+export function sourceIn(model: CanvasModel, item: DeclaredParameter, setId: string): ValueSource {
+  const index = indexOfSet(model, setId)
+  if (index > 0 && model.parameterSets?.[index].values[item.key] !== undefined) return 'override'
+  if (item.explicit) return 'set'
+  if (item.primaryValue !== undefined || item.defaultExpression) return 'default'
+  return item.nullable ? 'optional' : 'missing'
+}
+
 const mapSets = (model: CanvasModel, update: (set: ParameterSet, index: number) => ParameterSet): CanvasModel =>
   model.parameterSets ? { ...model, parameterSets: model.parameterSets.map(update) } : model
 
@@ -170,7 +210,13 @@ export function renameResourceValues(model: CanvasModel, from: string, to: strin
 
 // Applies one edit made while `setId` is selected. Edits in the primary set change the design; edits in
 // other sets are stored as that set's own values, unless they change the shape of the design.
-export function commitResourceParameter(model: CanvasModel, resourceId: string, name: string, next: ParameterValue | undefined, setId: string | undefined): CanvasModel {
+export interface CommitOptions {
+  declared?: DeclaredParameter[]
+  // The module's default for a parameter the design has not set.
+  defaultOf?: (resourceId: string, name: string) => JsonValue | undefined
+}
+
+export function commitResourceParameter(model: CanvasModel, resourceId: string, name: string, next: ParameterValue | undefined, setId: string | undefined, options: CommitOptions = {}): CanvasModel {
   const withParam = (current: CanvasModel): CanvasModel => ({
     ...current,
     resources: current.resources.map(resource => {
@@ -186,7 +232,9 @@ export function commitResourceParameter(model: CanvasModel, resourceId: string, 
   const base = resource.params[name]
   const prefix = resourcePrefix(resourceId, name)
   const index = setId ? indexOfSet(model, setId) : -1
-  const sameShape = base?.mode === 'value' && next?.mode === 'value' && leafSignature(flattenValue(base.value)) === leafSignature(flattenValue(next.value))
+  // A parameter the design has not set still has a shape: the module's default.
+  const baseValue = base?.mode === 'value' ? base.value : base ? undefined : options.defaultOf?.(resourceId, name)
+  const sameShape = baseValue !== undefined && baseValue !== null && next?.mode === 'value' && leafSignature(flattenValue(baseValue)) === leafSignature(flattenValue(next.value))
 
   if (index <= 0) {
     if (!next || next.mode !== 'value') return dropKeys(withParam(model), prefix, true)
@@ -194,8 +242,9 @@ export function commitResourceParameter(model: CanvasModel, resourceId: string, 
     return dropKeys(withParam(model), prefix, true, keep)
   }
   if (!sameShape) return dropKeys(withParam(model), prefix, true)
-  const current = applySet(model, setId).resources.find(item => item.id === resourceId)?.params[name]
-  const currentLeaves = new Map(current?.mode === 'value' ? flattenValue(current.value).map(leaf => [leaf.path.join('.'), leaf.value] as const) : [])
+  const current = applySet(model, setId, options.declared).resources.find(item => item.id === resourceId)?.params[name]
+  const currentValue = current?.mode === 'value' ? current.value : current ? undefined : baseValue
+  const currentLeaves = new Map(currentValue !== undefined && currentValue !== null ? flattenValue(currentValue).map(leaf => [leaf.path.join('.'), leaf.value] as const) : [])
   const changes: Record<string, JsonValue> = {}
   for (const leaf of flattenValue((next as { value: JsonValue }).value)) {
     if (JSON.stringify(currentLeaves.get(leaf.path.join('.'))) !== JSON.stringify(leaf.value)) changes[resourceKey(resourceId, name, leaf.path)] = leaf.value
@@ -231,10 +280,10 @@ export function uniqueSetId(model: CanvasModel, name: string, reserved: string[]
 }
 
 // A full copy of every value as `fromId` sees it, so later edits to other sets do not leak into the copy.
-export function addParameterSet(model: CanvasModel, input: { name: string; environment?: string; fromId?: string; reserved?: string[] }): { model: CanvasModel; id: string } {
+export function addParameterSet(model: CanvasModel, input: { name: string; environment?: string; fromId?: string; reserved?: string[]; declared?: DeclaredParameter[] }): { model: CanvasModel; id: string } {
   const sets = model.parameterSets ?? [defaultParameterSet()]
   const withSets = { ...model, parameterSets: sets }
-  const source = applySet(withSets, input.fromId ?? sets[0].id)
+  const source = applySet(withSets, input.fromId ?? sets[0].id, input.declared)
   const values: Record<string, JsonValue> = {}
   for (const [key, entry] of Array.from(baseValues(source))) values[key] = entry.value
   const id = uniqueSetId(withSets, input.name, input.reserved)
@@ -265,12 +314,8 @@ function setAtPath(value: JsonValue, path: string[], leaf: JsonValue): JsonValue
   return { ...value, [path[0]]: setAtPath(value[path[0]], path.slice(1), leaf) }
 }
 
-// Sets one value as one parameter file sees it. Values in the primary file live in the design itself.
-export function setParameterValue(model: CanvasModel, setId: string, key: string, value: JsonValue): CanvasModel {
-  const index = indexOfSet(model, setId)
-  if (index < 0) return model
-  if (index > 0) return mapSets(model, (set, position) => position === index ? { ...set, values: { ...set.values, [key]: value } } : set)
-  const parts = keyParts(key)
+function setLeafInDesign(model: CanvasModel, item: DeclaredParameter, value: JsonValue): CanvasModel {
+  const parts = keyParts(item.key)
   if (parts.link) {
     const { id, field } = parts.link
     if (typeof value !== 'string') return model
@@ -280,11 +325,25 @@ export function setParameterValue(model: CanvasModel, setId: string, key: string
   return {
     ...model,
     resources: model.resources.map(resource => {
+      if (resource.id !== id) return resource
       const current = resource.params[parameter]
-      if (resource.id !== id || current?.mode !== 'value') return resource
-      return { ...resource, params: { ...resource.params, [parameter]: { mode: 'value' as const, value: setAtPath(current.value, path, value) } } }
+      if (current && current.mode !== 'value') return resource
+      // The first time a default is overridden the whole parameter becomes explicit, starting from the module's default.
+      const start = current?.mode === 'value' ? current.value : item.wholeDefault
+      const next = path.length ? (start === undefined ? undefined : setAtPath(start, path, value)) : value
+      if (next === undefined) return resource
+      return { ...resource, params: { ...resource.params, [parameter]: { mode: 'value' as const, value: next } } }
     }),
   }
+}
+
+// Sets one value as one parameter file sees it. Values in the primary file live in the design itself.
+export function setParameterValue(model: CanvasModel, setId: string, target: string | DeclaredParameter, value: JsonValue): CanvasModel {
+  const item = typeof target === 'string' ? { key: target } as DeclaredParameter : target
+  const index = indexOfSet(model, setId)
+  if (index < 0) return model
+  if (index > 0) return mapSets(model, (set, position) => position === index ? { ...set, values: { ...set.values, [item.key]: value } } : set)
+  return setLeafInDesign(model, item, value)
 }
 
 // Gives every non-primary set an explicit value for every key, so changing the primary set cannot alter them.
@@ -293,22 +352,42 @@ function pinSets(model: CanvasModel): CanvasModel {
   return mapSets(model, (set, index) => index === 0 ? set : { ...set, values: { ...Object.fromEntries(Array.from(base, ([key, entry]) => [key, entry.value])), ...set.values } })
 }
 
-export function makePrimary(model: CanvasModel, setId: string): CanvasModel {
+// Gives every file back the values it had before the primary file changed, so no file's output moves.
+function preserveValues(model: CanvasModel, before: Map<string, Map<string, JsonValue | undefined>>, declared: DeclaredParameter[]): CanvasModel {
+  const base = baseValues(model)
+  return mapSets(model, (set, index) => {
+    if (index === 0) return set
+    const fixes: Record<string, JsonValue> = {}
+    for (const item of declared) {
+      const wanted = before.get(set.id)?.get(item.key)
+      if (wanted === undefined) continue
+      const now = set.values[item.key] !== undefined ? set.values[item.key] : base.get(item.key)?.value ?? item.defaultValue
+      if (JSON.stringify(now) !== JSON.stringify(wanted)) fixes[item.key] = wanted
+    }
+    return Object.keys(fixes).length ? { ...set, values: { ...set.values, ...fixes } } : set
+  })
+}
+
+const snapshot = (model: CanvasModel, declared: DeclaredParameter[]) =>
+  new Map((model.parameterSets ?? []).map(set => [set.id, new Map(declared.map(item => [item.key, valueIn(model, item, set.id)]))]))
+
+export function makePrimary(model: CanvasModel, setId: string, declared: DeclaredParameter[] = []): CanvasModel {
   const index = indexOfSet(model, setId)
   if (index <= 0 || !model.parameterSets) return model
+  const before = snapshot(model, declared)
   const pinned = pinSets(model)
-  const applied = applySet(pinned, setId)
+  const applied = applySet(pinned, setId, declared)
   const target = pinned.parameterSets?.[index] as ParameterSet
   const rest = (pinned.parameterSets ?? []).filter(set => set.id !== setId)
   const demoted: ParameterSet = { ...(pinned.parameterSets as ParameterSet[])[0], values: Object.fromEntries(Array.from(baseValues(pinned), ([key, entry]) => [key, entry.value])) }
-  return { ...applied, parameterSets: [{ ...target, values: {} }, demoted, ...rest.slice(1)] }
+  return preserveValues({ ...applied, parameterSets: [{ ...target, values: {} }, demoted, ...rest.slice(1)] }, before, declared)
 }
 
-export function deleteParameterSet(model: CanvasModel, setId: string): CanvasModel {
+export function deleteParameterSet(model: CanvasModel, setId: string, declared: DeclaredParameter[] = []): CanvasModel {
   const sets = model.parameterSets
   if (!sets || sets.length < 2) return model
   if (sets[0].id === setId) {
-    const promoted = makePrimary(model, sets[1].id)
+    const promoted = makePrimary(model, sets[1].id, declared)
     return { ...promoted, parameterSets: (promoted.parameterSets ?? []).filter(set => set.id !== setId) }
   }
   return { ...model, parameterSets: sets.filter(set => set.id !== setId) }

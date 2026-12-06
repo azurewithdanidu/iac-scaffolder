@@ -77,6 +77,7 @@ export function validateCanvas(model: CanvasModel, schemas: Map<string, ModuleSc
   }
   const setIds = model.parameterSets?.map(set => set.id) ?? []
   if (new Set(setIds).size !== setIds.length) issues.push({ target: 'parameters', level: 'error', message: 'Two parameter files use the same identifier.' })
-  for (const issue of generateBicep(model).issues) issues.push({ target: issue.target, level: 'error', message: issue.message })
+  const schemaFor = (resource: CanvasModel['resources'][number]) => schemas.get(`${resource.module}@${resource.version}`)
+  for (const issue of generateBicep(model, { schemaFor }).issues) issues.push({ target: issue.target, level: 'error', message: issue.message })
   return issues
 }

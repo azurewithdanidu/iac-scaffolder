@@ -7,7 +7,7 @@ import type { CatalogEntry } from '@/lib/avm/schema'
 import { diffLines } from '@/lib/canvas/diff'
 import { autoArrange } from '@/lib/canvas/layout'
 import { previewChanges, type CanvasPreview } from '@/lib/canvas/preview'
-import { generateBicep } from '@/lib/canvas/generate'
+import { generateBicep, moduleDefault } from '@/lib/canvas/generate'
 import { importBicep } from '@/lib/canvas/import'
 import { createLink, dnsZoneModule, linkManagedParameters, linkOptions, ruleInfo, type LinkOption } from '@/lib/canvas/links'
 import { identifierSchema, parameterFilePath, serializeCanvas, type CanvasLink, type CanvasModel, type CanvasResource } from '@/lib/canvas/model'
@@ -88,10 +88,10 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
   const [activeSetId, setActiveSetId] = useState(initial.model.parameterSets?.[0]?.id ?? '')
   const [handledOutside, setHandledOutside] = useState<Set<string>>(new Set())
 
-  const generated = useMemo(() => generateBicep(model), [model])
+  const generated = useMemo(() => generateBicep(model, { schemaFor: resource => schemas.get(schemaKey(resource.module, resource.version)) }), [model, schemas])
   const parametersOn = hasParameters(model)
   const activeSet = model.parameterSets?.find(set => set.id === activeSetId) ?? model.parameterSets?.[0]
-  const viewModel = useMemo(() => applySet(model, activeSet?.id), [model, activeSet?.id])
+  const viewModel = useMemo(() => applySet(model, activeSet?.id, generated.parameters), [model, activeSet?.id, generated.parameters])
   const repoParameter = useCallback((setId: string) => group.parameterFiles.find(file => file.path === parameterFilePath(group.path, setId))?.content ?? '', [group.parameterFiles, group.path])
   const reviewFiles = useMemo(() => {
     const files = [{ path: group.path, before: group.repoContent, after: generated.content, removed: false }]
@@ -432,10 +432,15 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
               managed={linkManagedParameters(model, selectedResource.id)}
               onChange={params => change(current => {
                 if (!hasParameters(current)) return { ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, params } : resource) }
-                const view = applySet(current, activeSet?.id).resources.find(resource => resource.id === selectedResource.id)?.params ?? {}
+                const view = applySet(current, activeSet?.id, generated.parameters).resources.find(resource => resource.id === selectedResource.id)?.params ?? {}
                 let next = current
                 for (const name of Array.from(new Set([...Object.keys(view), ...Object.keys(params)]))) {
-                  if (JSON.stringify(view[name]) !== JSON.stringify(params[name])) next = commitResourceParameter(next, selectedResource.id, name, params[name], activeSet?.id)
+                  if (JSON.stringify(view[name]) !== JSON.stringify(params[name])) {
+                    next = commitResourceParameter(next, selectedResource.id, name, params[name], activeSet?.id, {
+                      declared: generated.parameters,
+                      defaultOf: (resourceId, parameter) => { const owner = next.resources.find(item => item.id === resourceId); const details = owner ? schemaFor(owner) : undefined; return moduleDefault(details?.parameters.find(item => item.name === parameter)) },
+                    })
+                  }
                 }
                 return next
               })}
@@ -507,11 +512,11 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
 
       {parametersOn && activeSet && (
         <ParametersPanel model={model} groupPath={group.path} declared={generated.parameters} activeId={activeSet.id} disabled={busy} problems={problemSets}
-          outside={outsideChanges} importable={importable}
+          outside={outsideChanges} importable={importable} compactResources={generated.compactResources ?? []}
           onSelect={setActiveSetId}
           onAdd={input => {
             const reserved = group.parameterFiles.map(file => file.path.slice(file.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, ''))
-            const result = addParameterSet(model, { ...input, reserved })
+            const result = addParameterSet(model, { ...input, reserved, declared: generated.parameters })
             change(() => result.model)
             setActiveSetId(result.id)
             setNotice(`Created ${result.id}.bicepparam with a copy of ${input.fromId}.bicepparam’s values. Change anything that differs for this environment.`)
@@ -522,9 +527,9 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
             change(() => result.model)
             setActiveSetId(result.id)
           }}
-          onMakePrimary={id => { change(current => makePrimary(current, id)); setActiveSetId(id); setNotice(`${id}.bicepparam is now the primary file. The canvas, checks and assistant use its values; every file keeps its own values.`) }}
-          onDelete={id => { const result = deleteParameterSet(model, id); change(() => result); setActiveSetId(result.parameterSets?.[0]?.id ?? ''); setNotice(`${id}.bicepparam removed. It is deleted from the repository when you save.`) }}
-          onEdit={(setId, key, value) => change(current => setParameterValue(current, setId, key, value))}
+          onMakePrimary={id => { change(current => makePrimary(current, id, generated.parameters)); setActiveSetId(id); setNotice(`${id}.bicepparam is now the primary file. The canvas, checks and assistant use its values; every file keeps its own values.`) }}
+          onDelete={id => { const result = deleteParameterSet(model, id, generated.parameters); change(() => result); setActiveSetId(result.parameterSets?.[0]?.id ?? ''); setNotice(`${id}.bicepparam removed. It is deleted from the repository when you save.`) }}
+          onEdit={(setId, item, value) => change(current => setParameterValue(current, setId, item, value))}
           onAdopt={adopt}
           onKeep={setId => setHandledOutside(current => new Set(current).add(setId))}
           onImport={importFile} />

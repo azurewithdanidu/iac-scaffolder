@@ -26,7 +26,15 @@ Deploy the same template with any file, for example
   resource renames its parameters and keeps their values.
 * Values you enter as a **Bicep expression** stay in the template, because a parameter file cannot
   hold expressions.
-* Nothing has a default: the parameter file is the single place a value is set.
+* Every parameter of a module is declared in `main.bicep`, not only the ones you set. A parameter
+  with a module default keeps that default in its `param`, so a parameter file only overrides what
+  differs. Optional parameters without a default are nullable, and required parameters have no
+  default and show as "required, not set" until you give them a value.
+* A parameter file lists only the values that are set in it. Defaults that are Bicep expressions
+  (other than `resourceGroup().location`) are not declared.
+* Bicep allows at most 256 parameters per template. If a design exceeds that, the last resources
+  are made compact: only the values you set are declared for them, and the Parameters section says
+  which resources.
 * Links contribute parameters too: subnet name and range, private link service, existing DNS zone
   ID and role name. The structure a link creates (private endpoints, DNS zones, role assignments)
   stays in the template.
