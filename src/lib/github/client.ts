@@ -141,10 +141,10 @@ export class GitHubClient {
     return { branch: repository.default_branch, head: { commit: commit.sha, tree: commit.commit.tree.sha }, entries: tree.tree }
   }
 
-  async commitToNewBranch(fullName: string, input: { parent: { commit: string; tree: string }; branch: string; message: string; files: Array<{ path: string; content: string }> }): Promise<string> {
+  async commitToNewBranch(fullName: string, input: { parent: { commit: string; tree: string }; branch: string; message: string; files: Array<{ path: string; content: string } | { path: string; delete: true }> }): Promise<string> {
     const tree = shaObjectSchema.safeParse(await this.iacRequest(`${repositoryPath(fullName)}/git/trees`, {
       method: 'POST',
-      body: JSON.stringify({ base_tree: input.parent.tree, tree: input.files.map(file => ({ path: file.path, mode: '100644', type: 'blob', content: file.content })) }),
+      body: JSON.stringify({ base_tree: input.parent.tree, tree: input.files.map(file => 'delete' in file ? { path: file.path, mode: '100644', type: 'blob', sha: null } : { path: file.path, mode: '100644', type: 'blob', content: file.content }) }),
     }))
     if (!tree.success) throw new GitHubApiError(502, 'GitHub did not confirm the saved files. Try again.')
     const commit = shaObjectSchema.safeParse(await this.iacRequest(`${repositoryPath(fullName)}/git/commits`, {

@@ -37,9 +37,10 @@ function Choice<T extends string>({ label, options, value, onChange }: { label: 
   )
 }
 
-export function LinkPanel({ link, model, alternatives, schemaFor, issues, onChange, onChangeRule, onRemove, onClose, onNeedDnsVersion }: {
+export function LinkPanel({ link, model, parameterFileName, alternatives, schemaFor, issues, onChange, onChangeRule, onRemove, onClose, onNeedDnsVersion }: {
   link: CanvasLink
   model: CanvasModel
+  parameterFileName?: string
   alternatives: LinkOption[]
   schemaFor: (resourceId: string) => ModuleSchema | undefined
   issues: CanvasIssue[]
@@ -158,6 +159,7 @@ export function LinkPanel({ link, model, alternatives, schemaFor, issues, onChan
         <button type="button" onClick={onClose} aria-label="Close link settings" className="rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-800"><X className="h-4 w-4" /></button>
       </div>
       <p className="text-xs text-slate-600 dark:text-slate-400">{ruleInfo[link.rule].description}</p>
+      {parameterFileName && link.rule !== 'diagnostic-settings' && <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:bg-blue-950 dark:text-blue-100">Subnet, service and role values are for the parameter file <strong>{parameterFileName}</strong>.</p>}
       {alternatives.length > 1 && (
         <Choice label="Link type" value={link.rule} options={alternatives.map(option => [option.rule, ruleInfo[option.rule].label] as [CanvasLink['rule'], string])}
           onChange={rule => { const option = alternatives.find(item => item.rule === rule); if (option && rule !== link.rule) onChangeRule(option) }} />

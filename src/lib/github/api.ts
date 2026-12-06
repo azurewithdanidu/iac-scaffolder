@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { generateBicep } from '../canvas/generate'
-import { canvasPath, canvasSchema, serializeCanvas } from '../canvas/model'
+import { canvasPath, canvasSchema, parameterFileDirectory, parameterFilePath, serializeCanvas } from '../canvas/model'
 import { GitHubApiError, GitHubClient } from './client'
 import type { GitHubConfig } from './config'
 import type { GitHubStore } from './store'
@@ -22,6 +22,8 @@ const iacWriteSchema = z.object({
   canvas: z.unknown(),
   bicepSha: z.string().regex(/^[a-f0-9]{40}$/i).nullable(),
   canvasSha: z.string().regex(/^[a-f0-9]{40}$/i).nullable(),
+  // Versions of the parameter files as the editor opened them (null = did not exist). Files listed here but no longer in the design are deleted.
+  parameterShas: z.record(z.string().max(1100), z.string().regex(/^[a-f0-9]{40}$/i).nullable()).refine(value => Object.keys(value).length <= 40).optional(),
   repositoryId: z.number().int().positive().safe(),
   installationId: z.number().int().positive().safe(),
   branch: z.string().min(1).max(1024),
@@ -344,8 +346,19 @@ export function createGitHubHandlers(dependencies: {
           if (generated.issues.length) {
             return NextResponse.json({ error: `Fix the canvas before saving: ${generated.issues[0].message}`, issues: generated.issues }, { status: 422 })
           }
-          const canvasContent = serializeCanvas({ ...design.data, generatedHash: sha256(generated.content) })
-          if (Buffer.byteLength(generated.content, 'utf8') > maxIacFileBytes || Buffer.byteLength(canvasContent, 'utf8') > maxIacFileBytes) {
+          const canvasContent = serializeCanvas({
+            ...design.data, generatedHash: sha256(generated.content),
+            ...(generated.parameterFiles.length ? { parameterHashes: Object.fromEntries(generated.parameterFiles.map(file => [file.setId, sha256(file.content)])) } : {}),
+          })
+          const parameterFiles = generated.parameterFiles.map(file => ({ ...file, path: parameterFilePath(parsed.data.path, file.setId) }))
+          const parameterDirectory = parameterFileDirectory(parsed.data.path)
+          const parameterShas = parsed.data.parameterShas ?? {}
+          if (Object.keys(parameterShas).some(path => !path.startsWith(parameterDirectory) || !/^[a-z0-9][a-z0-9-]{0,39}\.bicepparam$/.test(path.slice(parameterDirectory.length)))) {
+            return NextResponse.json({ error: 'The parameter file list is not valid. Reload the group and try again.' }, { status: 400 })
+          }
+          const removedParameterFiles = Object.keys(parameterShas).filter(path => !parameterFiles.some(file => file.path === path))
+          if (Buffer.byteLength(generated.content, 'utf8') > maxIacFileBytes || Buffer.byteLength(canvasContent, 'utf8') > maxIacFileBytes ||
+              parameterFiles.some(file => Buffer.byteLength(file.content, 'utf8') > maxIacFileBytes)) {
             return NextResponse.json({ error: 'IaC files must be no larger than 1 MiB.' }, { status: 413 })
           }
           const context = await linkedRepository(auth.user.id, parsed.data.projectId, auth.config)
@@ -359,11 +372,22 @@ export function createGitHubHandlers(dependencies: {
             return NextResponse.json({ error: 'The repository is empty. Create an initial commit on GitHub, such as a README, then try again. Changes are only proposed through pull requests.', code: 'repository-empty' }, { status: 409 })
           }
           const index = indexTree(tree.entries)
-          for (const [path, expected] of [[parsed.data.path, parsed.data.bicepSha], [designPath, parsed.data.canvasSha]] as const) {
+          const checked: Array<readonly [string, string | null, boolean]> = [
+            [parsed.data.path, parsed.data.bicepSha, false], [designPath, parsed.data.canvasSha, false],
+            ...parameterFiles.map(file => [file.path, parameterShas[file.path] ?? null, false] as const),
+            ...removedParameterFiles.map(path => [path, parameterShas[path], true] as const),
+          ]
+          const deletions: string[] = []
+          for (const [path, expected, removal] of checked) {
             validatePathAncestors(index, path)
             const existing = index.get(path)
             if (existing && (existing.type !== 'blob' || (existing.mode !== '100644' && existing.mode !== '100755'))) {
               throw new GitHubApiError(422, 'Symlinks and non-regular repository entries cannot be edited.')
+            }
+            if (removal) {
+              if (existing && existing.sha !== expected) return NextResponse.json({ error: `${path} changed on GitHub since you opened this group. Reload it before saving again.` }, { status: 409 })
+              if (existing) deletions.push(path)
+              continue
             }
             if ((expected === null && existing) || (expected !== null && (!existing || existing.sha !== expected))) {
               return NextResponse.json({ error: `${path} changed on GitHub since you opened this group. Reload it before saving again.` }, { status: 409 })
@@ -374,13 +398,17 @@ export function createGitHubHandlers(dependencies: {
             parent: tree.head,
             branch,
             message: `Update ${parsed.data.path} from the CloudBlueprint canvas`,
-            files: [{ path: parsed.data.path, content: generated.content }, { path: designPath, content: canvasContent }],
+            files: [
+              { path: parsed.data.path, content: generated.content }, { path: designPath, content: canvasContent },
+              ...parameterFiles.map(file => ({ path: file.path, content: file.content })),
+              ...deletions.map(path => ({ path, delete: true as const })),
+            ],
           })
           const pullRequest = await context.client.createPullRequest(context.repository.fullName, {
             base: tree.branch,
             head: branch,
             title: `Update ${parsed.data.path} from CloudBlueprint`,
-            body: `Generated by CloudBlueprint from \`${designPath}\`, submitted by ${auth.user.name || 'a project member'}.\n\nReview the Bicep changes before merging. Merging does not deploy infrastructure.`,
+            body: `Generated by CloudBlueprint from \`${designPath}\`, submitted by ${auth.user.name || 'a project member'}.\n\n${parameterFiles.length ? `Parameter files: ${parameterFiles.map(file => `\`${file.path}\``).join(', ')}.${deletions.length ? ` Removed: ${deletions.map(path => `\`${path}\``).join(', ')}.` : ''}\n\n` : ''}Review the Bicep changes before merging. Merging does not deploy infrastructure.`,
           })
           if (!pullRequest) {
             const cleaned = await context.client.deleteBranch(context.repository.fullName, branch).catch(() => false)
@@ -450,8 +478,32 @@ export function createGitHubHandlers(dependencies: {
           if (designFile.size === undefined || designFile.size > maxIacFileBytes) throw new GitHubApiError(413, 'Canvas files must be no larger than 1 MiB.')
           canvas = { sha: designFile.sha, content: await readText(designFile) }
         }
+        const parameterDirectory = parameterFileDirectory(path)
+        const managedSets = new Set<string>()
+        if (canvas) {
+          try {
+            const saved = canvasSchema.safeParse(JSON.parse(canvas.content))
+            if (saved.success) for (const set of saved.data.parameterSets ?? []) managedSets.add(parameterFilePath(path, set.id))
+          } catch {
+            // An unreadable canvas file is reported by the editor.
+          }
+        }
+        const parameterFiles: Array<{ path: string; sha: string; managed: boolean; content?: string; contentHash?: string }> = []
+        for (const entry of tree.entries) {
+          if (entry.type !== 'blob' || (entry.mode !== '100644' && entry.mode !== '100755') || !entry.path.startsWith(parameterDirectory) ||
+              !/^[a-z0-9][a-z0-9-]{0,39}\.bicepparam$/.test(entry.path.slice(parameterDirectory.length))) continue
+          const managed = managedSets.has(entry.path)
+          // Files CloudBlueprint does not manage are read so they can be imported; very large or numerous ones are only listed.
+          if (!managed && (entry.size === undefined || entry.size > 256 * 1024 || parameterFiles.filter(file => !file.managed).length >= 20)) {
+            parameterFiles.push({ path: entry.path, sha: entry.sha, managed })
+            continue
+          }
+          if (entry.size === undefined || entry.size > maxIacFileBytes) throw new GitHubApiError(413, 'Parameter files must be no larger than 1 MiB.')
+          const text = await readText(entry)
+          parameterFiles.push({ path: entry.path, sha: entry.sha, managed, content: text, contentHash: sha256(text) })
+        }
         return NextResponse.json({
-          path, sha: file.sha, content, contentHash: sha256(content), canvas,
+          path, sha: file.sha, content, contentHash: sha256(content), canvas, parameterFiles,
           repositoryId: context.repository.id, installationId: context.repository.installationId, branch: tree.branch,
         }, { headers: { 'Cache-Control': 'no-store' } })
       } catch (error) {

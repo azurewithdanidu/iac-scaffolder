@@ -10,11 +10,17 @@ import { previewChanges, type CanvasPreview } from '@/lib/canvas/preview'
 import { generateBicep } from '@/lib/canvas/generate'
 import { importBicep } from '@/lib/canvas/import'
 import { createLink, dnsZoneModule, linkManagedParameters, linkOptions, ruleInfo, type LinkOption } from '@/lib/canvas/links'
-import { identifierSchema, serializeCanvas, type CanvasLink, type CanvasModel, type CanvasResource } from '@/lib/canvas/model'
+import { identifierSchema, parameterFilePath, serializeCanvas, type CanvasLink, type CanvasModel, type CanvasResource } from '@/lib/canvas/model'
+import { adoptParameterFile, importParameterFile } from '@/lib/canvas/adopt'
+import {
+  addParameterSet, applySet, commitLink, commitResourceParameter, defaultOutputs, deleteParameterSet, hasParameters, makePrimary, removeLinkValues, removeResourceValues,
+  renameParameterSet, renameResourceValues, setParameterValue, upgradeToParameters,
+} from '@/lib/canvas/parameters'
 import { validateCanvas, type CanvasIssue } from '@/lib/canvas/validate'
 import { IacCanvas, customNodeId, type CanvasSelection } from '../iac-canvas'
 import { AssistantPanel } from './assistant-panel'
 import { LinkPanel } from './link-panel'
+import { ParametersPanel } from './parameters-panel'
 import { ResourcePalette } from './palette'
 import { ResourceForm } from './resource-form'
 import { schemaKey, useAvm } from './use-avm'
@@ -28,6 +34,8 @@ export interface GroupContext {
   bicepSha: string | null
   canvasSha: string | null
   repoContent: string
+  parameterFiles: Array<{ path: string; sha: string; managed?: boolean; content?: string; contentHash?: string }>
+  openedSetIds: string[]
 }
 
 export interface OpenedCanvas {
@@ -38,7 +46,7 @@ export interface OpenedCanvas {
 
 type ServerCheck =
   | { status: 'running' }
-  | { status: 'passed' | 'failed'; diagnostics: Array<{ level: string; code: string; message: string; line: number; target?: string }>; content: string }
+  | { status: 'passed' | 'failed'; diagnostics: Array<{ level: string; code: string; message: string; line: number; target?: string; file?: string }>; content: string }
   | { status: 'skipped' | 'unavailable'; reason: string; content: string }
   | { status: 'error'; message: string; content: string }
 
@@ -77,8 +85,32 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
   const [check, setCheck] = useState<ServerCheck | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState<SaveResult | null>(null)
+  const [activeSetId, setActiveSetId] = useState(initial.model.parameterSets?.[0]?.id ?? '')
+  const [handledOutside, setHandledOutside] = useState<Set<string>>(new Set())
 
   const generated = useMemo(() => generateBicep(model), [model])
+  const parametersOn = hasParameters(model)
+  const activeSet = model.parameterSets?.find(set => set.id === activeSetId) ?? model.parameterSets?.[0]
+  const viewModel = useMemo(() => applySet(model, activeSet?.id), [model, activeSet?.id])
+  const repoParameter = useCallback((setId: string) => group.parameterFiles.find(file => file.path === parameterFilePath(group.path, setId))?.content ?? '', [group.parameterFiles, group.path])
+  const reviewFiles = useMemo(() => {
+    const files = [{ path: group.path, before: group.repoContent, after: generated.content, removed: false }]
+    for (const file of generated.parameterFiles) files.push({ path: parameterFilePath(group.path, file.setId), before: repoParameter(file.setId), after: file.content, removed: false })
+    const current = new Set(generated.parameterFiles.map(file => file.setId))
+    for (const id of group.openedSetIds) if (!current.has(id)) files.push({ path: parameterFilePath(group.path, id), before: repoParameter(id), after: '', removed: true })
+    return files
+  }, [generated, group.path, group.repoContent, group.openedSetIds, repoParameter])
+  const filesChanged = reviewFiles.some(file => file.before !== file.after)
+  // Parameter files whose repository version differs from what CloudBlueprint last wrote, until the user chooses what to do.
+  const outsideChanges = useMemo(() => (model.parameterSets ?? []).flatMap(set => {
+    const file = group.parameterFiles.find(item => item.path === parameterFilePath(group.path, set.id))
+    const recorded = model.parameterHashes?.[set.id]
+    return file?.content !== undefined && file.contentHash && recorded && recorded !== file.contentHash && !handledOutside.has(set.id) ? [{ setId: set.id, fileName: `${set.id}.bicepparam` }] : []
+  }), [model.parameterSets, model.parameterHashes, group.parameterFiles, group.path, handledOutside])
+  const importable = useMemo(() => group.parameterFiles.flatMap(file => {
+    const stem = file.path.slice(file.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, '')
+    return file.managed === false && file.content !== undefined && !(model.parameterSets ?? []).some(set => set.id === stem) ? [{ path: file.path, fileName: `${stem}.bicepparam` }] : []
+  }), [group.parameterFiles, model.parameterSets])
   const preview = useMemo<CanvasPreview | null>(() => proposed ? previewChanges(model, proposed) : null, [model, proposed])
   const issues = useMemo(() => validateCanvas(model, schemas), [model, schemas])
   const errors = issues.filter(issue => issue.level === 'error')
@@ -94,7 +126,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     return counts
   }, [issues])
   const dirty = serializeCanvas(model) !== baseline
-  const hasChanges = dirty || generated.content !== group.repoContent || group.canvasSha === null
+  const hasChanges = dirty || filesChanged || group.canvasSha === null
   const schemaFor = useCallback((resource: CanvasResource) => schemas.get(schemaKey(resource.module, resource.version)), [schemas])
 
   useEffect(() => { for (const resource of model.resources) ensureSchema(resource.module, resource.version) }, [model.resources, ensureSchema])
@@ -109,6 +141,9 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
 
   const selectedResource = selection?.kind === 'resource' ? model.resources.find(resource => resource.id === selection.id) : undefined
   const selectedLink = selection?.kind === 'link' ? model.links.find(link => link.id === selection.id) : undefined
+  const viewResource = selectedResource ? viewModel.resources.find(resource => resource.id === selectedResource.id) ?? selectedResource : undefined
+  const viewLink = selectedLink ? viewModel.links.find(link => link.id === selectedLink.id) ?? selectedLink : undefined
+  const problemSets = useMemo(() => new Set(issues.filter(issue => issue.target.startsWith('parameters:')).map(issue => issue.target.slice('parameters:'.length))), [issues])
 
   useEffect(() => {
     if (!selectedResource || versionLists.has(selectedResource.module)) return
@@ -133,13 +168,13 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     setError('')
     try {
       const [latest] = await versions(entry.module)
-      await ensureSchema(entry.module, latest)
+      const schema = await ensureSchema(entry.module, latest)
       const base = camel(entry.module.split('/').slice(-1)[0])
       let id = base
       for (let index = 2; model.resources.some(resource => resource.id === id) || id === customNodeId; index++) id = `${base}${index}`
       const count = model.resources.length + (model.customCode.trim() ? 1 : 0)
       const resource: CanvasResource = { id, module: entry.module, version: latest, deploymentName: id, position: { x: 80 + (count % 3) * 340, y: 80 + Math.floor(count / 3) * 200 }, params: {} }
-      change(current => ({ ...current, resources: [...current.resources, resource] }))
+      change(current => ({ ...current, resources: [...current.resources, hasParameters(current) && schema ? { ...resource, outputs: defaultOutputs(schema) } : resource] }))
       setSelection({ kind: 'resource', id })
       setPalette(false)
       setNotice(`${entry.title} added. Fill in its required values, then drag from its handle to another card to link them.`)
@@ -180,11 +215,11 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     if (!identifierSchema.safeParse(id).success) return 'Use letters, numbers and underscores, starting with a letter, up to 50 characters.'
     if (!/^[A-Za-z0-9._()-]{1,64}$/.test(deploymentName)) return 'Deployment names can use letters, numbers, periods, underscores, hyphens and parentheses, up to 64 characters.'
     if (id !== resource.id && model.resources.some(item => item.id.toLowerCase() === id.toLowerCase())) return 'Another resource already uses that identifier.'
-    change(current => ({
+    change(current => renameResourceValues({
       ...current,
       resources: current.resources.map(item => item.id === resource.id ? { ...item, id, deploymentName } : item),
       links: current.links.map(link => ({ ...link, source: link.source === resource.id ? id : link.source, target: link.target === resource.id ? id : link.target })),
-    }))
+    }, resource.id, id))
     setSelection({ kind: 'resource', id })
     return null
   }
@@ -209,8 +244,47 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     if (!check || check.status === 'running' || check.content !== generated.content) runCheck()
   }
 
+  const parameterShas = useMemo(() => {
+    const ids = new Set([...group.openedSetIds, ...(model.parameterSets ?? []).map(set => set.id)])
+    return Object.fromEntries(Array.from(ids, id => [parameterFilePath(group.path, id), group.parameterFiles.find(file => file.path === parameterFilePath(group.path, id))?.sha ?? null]))
+  }, [group.openedSetIds, group.parameterFiles, group.path, model.parameterSets])
+
+  async function upgrade() {
+    setError('')
+    const loaded = await Promise.all(model.resources.map(resource => ensureSchema(resource.module, resource.version)))
+    const lookup = new Map(model.resources.flatMap((resource, index) => loaded[index] ? [[schemaKey(resource.module, resource.version), loaded[index]] as const] : []))
+    change(current => upgradeToParameters(current, resource => lookup.get(schemaKey(resource.module, resource.version))))
+    setActiveSetId('default')
+    setNotice('Parameters are on. Each value now lives in a parameter file, and the template declares parameters, variables and outputs. Review the changes before saving.')
+  }
+
+  const repoFile = (path: string) => group.parameterFiles.find(file => file.path === path)
+  const summary = (name: string, result: { changed: string[]; ignored: Array<{ name: string; reason: string }> }) =>
+    `${result.changed.length ? `Took ${result.changed.length} value${result.changed.length === 1 ? '' : 's'} from ${name}.` : `${name} has no new values.`}${result.ignored.length ? ` Left alone: ${result.ignored.slice(0, 4).map(item => `${item.name} ${item.reason}`).join('; ')}${result.ignored.length > 4 ? `; and ${result.ignored.length - 4} more` : ''}.` : ''}`
+
+  function adopt(setId: string) {
+    const file = repoFile(parameterFilePath(group.path, setId))
+    if (!file?.content) return
+    const result = adoptParameterFile(model, setId, file.content, generated.parameters)
+    change(() => result.model)
+    setHandledOutside(current => new Set(current).add(setId))
+    setNotice(summary(`${setId}.bicepparam`, result))
+  }
+
+  function importFile(path: string) {
+    const file = repoFile(path)
+    if (!file?.content) return
+    const stem = path.slice(path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, '')
+    const reserved = group.parameterFiles.map(item => item.path.slice(item.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, '')).filter(name => name !== stem)
+    const result = importParameterFile(model, { name: stem, text: file.content, declared: generated.parameters, reserved })
+    change(() => result.model)
+    setActiveSetId(result.id)
+    setHandledOutside(current => new Set(current).add(result.id))
+    setNotice(summary(`${stem}.bicepparam`, result))
+  }
+
   async function save() {
-    const prompt = `Open a pull request into ${group.branch} with ${group.bicepSha === null && group.canvasSha === null ? 'the new' : 'the updated'} ${group.path} and its canvas file? ${role === 'admin' ? 'A project admin reviews and merges it.' : 'A project admin must approve it before it is merged.'} Nothing is deployed.`
+    const prompt = `Open a pull request into ${group.branch} with ${group.bicepSha === null && group.canvasSha === null ? 'the new' : 'the updated'} ${group.path}, ${generated.parameterFiles.length ? `${generated.parameterFiles.length} parameter file${generated.parameterFiles.length === 1 ? '' : 's'} ` : ''}and its canvas file? ${role === 'admin' ? 'A project admin reviews and merges it.' : 'A project admin must approve it before it is merged.'} Nothing is deployed.`
     if (!window.confirm(prompt)) return
     setSaving(true)
     setError('')
@@ -221,7 +295,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
         response = await fetch('/api/github/iac', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId: group.projectId, path: group.path, canvas: model, bicepSha: group.bicepSha, canvasSha: group.canvasSha, repositoryId: group.repositoryId, installationId: group.installationId, branch: group.branch }),
+          body: JSON.stringify({ projectId: group.projectId, path: group.path, canvas: model, bicepSha: group.bicepSha, canvasSha: group.canvasSha, parameterShas,  repositoryId: group.repositoryId, installationId: group.installationId, branch: group.branch }),
         })
         data = await response.json()
       } catch {
@@ -239,11 +313,12 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     }
   }
 
-  const issueTargetLabel = (issue: CanvasIssue) => issue.target === 'custom' ? 'Custom Bicep' : issue.target === 'dns' ? 'Private DNS' : issue.target
+  const issueTargetLabel = (issue: CanvasIssue) => issue.target === 'custom' ? 'Custom Bicep' : issue.target === 'dns' ? 'Private DNS' : issue.target.startsWith('parameters:') ? `Parameter file ${model.parameterSets?.find(set => set.id === issue.target.slice(11))?.name ?? ''}` : issue.target
   const selectIssue = (issue: CanvasIssue) => {
     if (model.resources.some(resource => resource.id === issue.target)) setSelection({ kind: 'resource', id: issue.target })
     else if (model.links.some(link => link.id === issue.target)) setSelection({ kind: 'link', id: issue.target })
     else if (issue.target === 'custom') setSelection({ kind: 'custom', id: customNodeId })
+    else if (issue.target.startsWith('parameters:')) setActiveSetId(issue.target.slice('parameters:'.length))
     setReviewing(false)
   }
   const alternativesFor = (link: CanvasLink): LinkOption[] => {
@@ -251,7 +326,6 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     const target = model.resources.find(resource => resource.id === link.target)
     return source && target ? linkOptions(source, target, schemaFor).filter(option => option.rule === link.rule || !model.links.some(item => item.rule === option.rule && item.source === option.source && item.target === option.target)) : []
   }
-  const diff = reviewing ? diffLines(group.repoContent, generated.content) : null
   const checkCurrent = check && check.status !== 'running' && check.content === generated.content
   const checkBlocks = checkCurrent && (check.status === 'failed' || check.status === 'error')
   const busy = saving
@@ -271,7 +345,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           <Button type="button" variant="outline" disabled={busy || check?.status === 'running'} onClick={runCheck}>
             {check?.status === 'running' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />} Check Bicep
           </Button>
-          <Button type="button" disabled={busy || !hasChanges || errors.length > 0 || !driftAccepted} onClick={openReview}><GitPullRequest className="mr-2 h-4 w-4" /> Review and save</Button>
+          <Button type="button" disabled={busy || !hasChanges || errors.length > 0 || !driftAccepted || outsideChanges.length > 0} onClick={openReview}><GitPullRequest className="mr-2 h-4 w-4" /> Review and save</Button>
         </div>
       </div>
 
@@ -322,6 +396,12 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
         </ul>
       )}
 
+      {!parametersOn && (
+        <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-100">
+          <p className="min-w-0 flex-1"><span className="font-semibold">Upgrade to parameters.</span> Today every value is written inside the template. Upgrading adds parameters, variables and outputs to <span className="font-mono">main.bicep</span> and moves the values into parameter files, so one template can serve several environments.</p>
+          <Button type="button" size="sm" onClick={upgrade} disabled={busy}>Upgrade to parameters</Button>
+        </div>
+      )}
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px]">
         <IacCanvas model={preview?.model ?? model} selection={preview ? null : selection} issueCounts={preview ? new Map() : issueCounts} disabled={busy || !!preview} marks={preview ?? undefined}
           onSelect={next => { setSelection(next); if (next) { setPalette(false); setAssistant(false); setReviewing(false) } }}
@@ -342,18 +422,33 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           ) : selectedResource ? (
             <ResourceForm
               key={selectedResource.id}
-              resource={selectedResource}
+              resource={viewResource ?? selectedResource}
+              parametersEnabled={parametersOn}
+              parameterFileName={parametersOn ? activeSet?.name : undefined}
               schema={schemaFor(selectedResource)}
               schemaError={schemaErrors.get(schemaKey(selectedResource.module, selectedResource.version))}
               versions={versionLists.get(selectedResource.module) ?? null}
               issues={issues.filter(issue => issue.target === selectedResource.id)}
               managed={linkManagedParameters(model, selectedResource.id)}
-              onChange={params => change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, params } : resource) }))}
+              onChange={params => change(current => {
+                if (!hasParameters(current)) return { ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, params } : resource) }
+                const view = applySet(current, activeSet?.id).resources.find(resource => resource.id === selectedResource.id)?.params ?? {}
+                let next = current
+                for (const name of Array.from(new Set([...Object.keys(view), ...Object.keys(params)]))) {
+                  if (JSON.stringify(view[name]) !== JSON.stringify(params[name])) next = commitResourceParameter(next, selectedResource.id, name, params[name], activeSet?.id)
+                }
+                return next
+              })}
+              onOutputs={outputs => change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, outputs } : resource) }))}
               onRename={(id, deploymentName) => rename(selectedResource, id, deploymentName)}
               onVersion={version => { ensureSchema(selectedResource.module, version); change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, version } : resource) })) }}
               onRemove={() => {
                 if (!window.confirm(`Remove ${selectedResource.id} and its links from the canvas?`)) return
-                change(current => ({ ...current, resources: current.resources.filter(resource => resource.id !== selectedResource.id), links: current.links.filter(link => link.source !== selectedResource.id && link.target !== selectedResource.id) }))
+                change(current => {
+                  const gone = current.links.filter(link => link.source === selectedResource.id || link.target === selectedResource.id)
+                  const cleaned = gone.reduce((model, link) => removeLinkValues(model, link.id), removeResourceValues(current, selectedResource.id))
+                  return { ...cleaned, resources: current.resources.filter(resource => resource.id !== selectedResource.id), links: current.links.filter(link => link.source !== selectedResource.id && link.target !== selectedResource.id) }
+                })
                 setSelection(null)
               }}
               onClose={() => setSelection(null)}
@@ -362,20 +457,21 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           ) : selectedLink ? (
             <LinkPanel
               key={selectedLink.id}
-              link={selectedLink}
-              model={model}
+              link={viewLink ?? selectedLink}
+              model={viewModel}
+              parameterFileName={parametersOn ? activeSet?.name : undefined}
               alternatives={alternativesFor(selectedLink)}
               schemaFor={id => { const resource = model.resources.find(item => item.id === id); return resource ? schemaFor(resource) : undefined }}
               issues={issues.filter(issue => issue.target === selectedLink.id)}
-              onChange={link => change(current => ({ ...current, links: current.links.map(item => item.id === selectedLink.id ? link : item) }))}
+              onChange={link => change(current => hasParameters(current) ? commitLink(current, link, activeSet?.id) : { ...current, links: current.links.map(item => item.id === selectedLink.id ? link : item) })}
               onChangeRule={option => {
                 const remaining = { ...model, links: model.links.filter(item => item.id !== selectedLink.id) }
                 const link = createLink(remaining, option, schemaFor)
                 if (link.rule === 'private-endpoint' && link.settings.dns.mode === 'create') ensureDnsVersion()
-                change(current => ({ ...current, links: [...current.links.filter(item => item.id !== selectedLink.id), link] }))
+                change(current => ({ ...removeLinkValues(current, selectedLink.id), links: [...current.links.filter(item => item.id !== selectedLink.id), link] }))
                 setSelection({ kind: 'link', id: link.id })
               }}
-              onRemove={() => { change(current => ({ ...current, links: current.links.filter(item => item.id !== selectedLink.id) })); setSelection(null) }}
+              onRemove={() => { change(current => ({ ...removeLinkValues(current, selectedLink.id), links: current.links.filter(item => item.id !== selectedLink.id) })); setSelection(null) }}
               onClose={() => setSelection(null)}
               onNeedDnsVersion={ensureDnsVersion}
             />
@@ -409,11 +505,36 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
         </fieldset>
       </div>
 
+      {parametersOn && activeSet && (
+        <ParametersPanel model={model} groupPath={group.path} declared={generated.parameters} activeId={activeSet.id} disabled={busy} problems={problemSets}
+          outside={outsideChanges} importable={importable}
+          onSelect={setActiveSetId}
+          onAdd={input => {
+            const reserved = group.parameterFiles.map(file => file.path.slice(file.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, ''))
+            const result = addParameterSet(model, { ...input, reserved })
+            change(() => result.model)
+            setActiveSetId(result.id)
+            setNotice(`Created ${result.id}.bicepparam with a copy of ${input.fromId}.bicepparam’s values. Change anything that differs for this environment.`)
+          }}
+          onRename={(id, input) => {
+            const reserved = group.parameterFiles.map(file => file.path.slice(file.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, ''))
+            const result = renameParameterSet(model, id, { ...input, reserved })
+            change(() => result.model)
+            setActiveSetId(result.id)
+          }}
+          onMakePrimary={id => { change(current => makePrimary(current, id)); setActiveSetId(id); setNotice(`${id}.bicepparam is now the primary file. The canvas, checks and assistant use its values; every file keeps its own values.`) }}
+          onDelete={id => { const result = deleteParameterSet(model, id); change(() => result); setActiveSetId(result.parameterSets?.[0]?.id ?? ''); setNotice(`${id}.bicepparam removed. It is deleted from the repository when you save.`) }}
+          onEdit={(setId, key, value) => change(current => setParameterValue(current, setId, key, value))}
+          onAdopt={adopt}
+          onKeep={setId => setHandledOutside(current => new Set(current).add(setId))}
+          onImport={importFile} />
+      )}
+
       {reviewing && (
         <section aria-labelledby="review-heading" className="mt-4 space-y-4 rounded-xl border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900 dark:bg-slate-950">
           <div>
             <h4 id="review-heading" className="font-semibold">Review before saving</h4>
-            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">CloudBlueprint will create a new branch with <span className="font-mono">{group.path}</span> and its canvas file, then open a pull request into <strong>{group.branch}</strong>. Nothing is deployed.</p>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">CloudBlueprint will create a new branch with <span className="font-mono">{group.path}</span>{generated.parameterFiles.length ? `, ${generated.parameterFiles.length} parameter file${generated.parameterFiles.length === 1 ? '' : 's'}` : ''} and its canvas file, then open a pull request into <strong>{group.branch}</strong>. Nothing is deployed.</p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-white p-3 text-sm dark:border-slate-700 dark:bg-slate-900">
             {(!check || check.status === 'running' || !checkCurrent) && <p className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Compiling the Bicep with the published modules...</p>}
@@ -425,27 +546,35 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
               <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">
                 {check.diagnostics.map((item, index) => (
                   <li key={index} className={item.level === 'error' ? 'text-red-700 dark:text-red-400' : 'text-amber-800 dark:text-amber-300'}>
-                    {item.target ? <button type="button" className="font-semibold underline" onClick={() => selectIssue({ target: item.target ?? '', level: 'error', message: item.message })}>{item.target === 'custom' ? 'Custom Bicep' : item.target}</button> : <span className="font-semibold">Line {item.line}</span>}: {item.code} {item.message}
+                    {item.target ? <button type="button" className="font-semibold underline" onClick={() => selectIssue({ target: item.target ?? '', level: 'error', message: item.message })}>{item.file ?? (item.target === 'custom' ? 'Custom Bicep' : item.target)}</button> : <span className="font-semibold">Line {item.line}</span>}: {item.code} {item.message}
                   </li>
                 ))}
               </ul>
             )}
           </div>
-          <div>
-            <h5 className="mb-1 text-sm font-medium">Changes to {group.path}</h5>
-            {diff ? (
-              <pre tabIndex={0} aria-label="Bicep changes" className="max-h-96 overflow-auto rounded-lg border bg-white p-2 text-xs dark:bg-slate-900">
-                {diff.map((line, index) => (
-                  <div key={index} className={line.kind === 'add' ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200' : line.kind === 'remove' ? 'bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-200' : 'text-slate-500'}>
-                    {line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '- ' : '  '}{line.text}
-                  </div>
-                ))}
-              </pre>
-            ) : (
-              <pre tabIndex={0} className="max-h-96 overflow-auto rounded-lg border bg-white p-2 text-xs dark:bg-slate-900">{generated.content}</pre>
-            )}
-            <p className="mt-1 text-xs text-slate-500">The canvas file <span className="font-mono">.cloudblueprint/groups/{group.path}.canvas.json</span> is saved alongside it with layout, links and module versions.</p>
-          </div>
+          {reviewFiles.map(file => {
+            const lines = file.removed ? null : file.before ? diffLines(file.before, file.after) : null
+            return (
+              <div key={file.path}>
+                <h5 className="mb-1 flex flex-wrap items-center gap-2 text-sm font-medium"><span className="font-mono">{file.path}</span>
+                  <span className={`rounded px-1.5 text-[10px] font-semibold uppercase ${file.removed ? 'bg-red-100 text-red-800' : !file.before ? 'bg-emerald-100 text-emerald-800' : file.before === file.after ? 'bg-slate-200 text-slate-700' : 'bg-amber-100 text-amber-800'}`}>
+                    {file.removed ? 'deleted' : !file.before ? 'new file' : file.before === file.after ? 'unchanged' : 'changed'}
+                  </span></h5>
+                {file.removed ? <p className="text-xs text-slate-500">This parameter file is deleted from the repository.</p> : file.before === file.after ? null : lines ? (
+                  <pre tabIndex={0} aria-label={`Changes to ${file.path}`} className="max-h-72 overflow-auto rounded-lg border bg-white p-2 text-xs dark:bg-slate-900">
+                    {lines.map((line, index) => (
+                      <div key={index} className={line.kind === 'add' ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200' : line.kind === 'remove' ? 'bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-200' : 'text-slate-500'}>
+                        {line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '- ' : '  '}{line.text}
+                      </div>
+                    ))}
+                  </pre>
+                ) : (
+                  <pre tabIndex={0} aria-label={`New file ${file.path}`} className="max-h-72 overflow-auto rounded-lg border bg-white p-2 text-xs dark:bg-slate-900">{file.after}</pre>
+                )}
+              </div>
+            )
+          })}
+          <p className="text-xs text-slate-500">The canvas file <span className="font-mono">.cloudblueprint/groups/{group.path}.canvas.json</span> is saved alongside them with layout, links, parameter file values and module versions. Secure values are never saved; each parameter file reads them from environment variables.</p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" onClick={save} disabled={saving || !checkCurrent || !!checkBlocks || errors.length > 0}>
               {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <GitPullRequest className="mr-2 h-4 w-4" />} {saving ? 'Saving...' : 'Open pull request'}

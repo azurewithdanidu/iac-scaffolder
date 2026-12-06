@@ -35,7 +35,7 @@ test('module schemas classify AVM required, conditional, optional, secure and re
   assert.deepEqual(byName.sku.allowedValues, ['Standard', 'Premium'])
   assert.equal(byName.location.hasDefault, true)
   assert.equal(byName.subnet.type, 'object')
-  assert.deepEqual(schema.outputs, [{ name: 'resourceId', nullable: false }, { name: 'principalId', nullable: true }])
+  assert.deepEqual(schema.outputs, [{ name: 'resourceId', type: 'string', nullable: false }, { name: 'principalId', type: 'string', nullable: true }])
   assert.deepEqual(schema.roles, ['Contributor', 'Reader'])
 })
 
@@ -95,9 +95,9 @@ test('server Bicep validation refuses local file access and maps diagnostics to 
   assert.match(unsafeForServerBuild("module x './local.bicep' = {}") ?? '', /not a public Azure Verified Module/)
   assert.match(unsafeForServerBuild("module x 'br:myregistry.azurecr.io/x:1.0.0' = {}") ?? '', /not a public/)
   assert.equal(unsafeForServerBuild("module x 'br/public:avm/res/web/site:0.24.1' = {}"), null)
-  const skipped = await validateBicep({ content: "var x = loadTextContent('/etc/passwd')\n", ranges: [], issues: [] }, '/nonexistent/bicep')
+  const skipped = await validateBicep({ content: "var x = loadTextContent('/etc/passwd')\n", ranges: [], issues: [], parameterFiles: [], parameters: [] }, '/nonexistent/bicep')
   assert.equal(skipped.status, 'skipped')
-  const missing = await validateBicep({ content: "param x string\n", ranges: [], issues: [] }, '/nonexistent/bicep')
+  const missing = await validateBicep({ content: "param x string\n", ranges: [], issues: [], parameterFiles: [], parameters: [] }, '/nonexistent/bicep')
   assert.equal(missing.status, 'unavailable')
   assert.deepEqual(parseDiagnostics('/tmp/a/main.bicep(7,5) : Error BCP037: The property "x" is not allowed. [https://aka.ms/bicep]\nnoise', { ranges: [{ target: 'storage', start: 5, end: 9 }] }),
     [{ level: 'error', code: 'BCP037', message: 'The property "x" is not allowed.', line: 7, target: 'storage' }])

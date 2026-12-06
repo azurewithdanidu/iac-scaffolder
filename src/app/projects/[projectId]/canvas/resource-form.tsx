@@ -5,7 +5,8 @@ import { Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { ModuleParameter, ModuleSchema } from '@/lib/avm/schema'
-import type { CanvasResource, JsonValue, ParameterValue } from '@/lib/canvas/model'
+import type { CanvasResource, JsonValue, ParameterValue, ResourceOutput } from '@/lib/canvas/model'
+import { resourceSymbol, secureEnvironmentName } from '@/lib/canvas/parameters'
 import type { CanvasIssue } from '@/lib/canvas/validate'
 import { moduleIcon } from './icons'
 
@@ -22,9 +23,11 @@ function describeDefault(value: unknown): string {
   return text && text.length <= 60 ? text : 'set by the module'
 }
 
-function Field({ parameter, value, managedBy, issue, onChange }: {
+function Field({ parameter, value, managedBy, issue, secureVariable, onChange }: {
   parameter: ModuleParameter
   value: ParameterValue | undefined
+  // Set when parameter files are on: the environment variable that supplies a secure value.
+  secureVariable?: string
   managedBy?: string
   issue?: string
   onChange: (value: ParameterValue | undefined) => void
@@ -35,7 +38,9 @@ function Field({ parameter, value, managedBy, issue, onChange }: {
   const [text, setText] = useState('')
   const [textError, setTextError] = useState('')
   const [expressionChosen, setExpressionChosen] = useState(value?.mode === 'expression')
-  const expressionMode = expressionChosen || parameter.secure
+  const secureMode = value?.mode === 'secure'
+  const canBeSecure = parameter.secure && !!secureVariable
+  const expressionMode = !secureMode && (expressionChosen || (parameter.secure && !canBeSecure))
   const id = `param-${parameter.name}`
 
   useEffect(() => {
@@ -61,6 +66,21 @@ function Field({ parameter, value, managedBy, issue, onChange }: {
       {managedBy && <p className="mt-2 rounded bg-blue-50 px-2 py-1 text-xs text-blue-800 dark:bg-blue-950 dark:text-blue-200">{locked ? `Set by ${managedBy} link.` : `${managedBy} link adds entries to this value.`}</p>}
       {!locked && (
         <div className="mt-2 space-y-2">
+          {canBeSecure && (
+            <div className="inline-flex rounded-md bg-slate-100 p-0.5 text-xs dark:bg-slate-800" role="group" aria-label={`${parameter.name} input mode`}>
+              {(['secure', 'expression'] as const).map(mode => (
+                <button key={mode} type="button" aria-pressed={(mode === 'secure') === secureMode}
+                  onClick={() => {
+                    if (mode === 'secure') { setExpressionChosen(false); setText(''); emit({ mode: 'secure', type: parameter.type === 'object' ? 'object' : 'string' }) }
+                    else if (secureMode) { setExpressionChosen(true); setText(''); emit(undefined) }
+                  }}
+                  className={`rounded px-2 py-0.5 ${(mode === 'secure') === secureMode ? 'bg-white font-medium shadow-sm dark:bg-slate-950' : 'text-slate-600 dark:text-slate-300'}`}>
+                  {mode === 'secure' ? 'Secure parameter' : 'Bicep expression'}
+                </button>
+              ))}
+            </div>
+          )}
+          {secureMode && <p className="rounded bg-purple-50 px-2 py-1 text-xs text-purple-900 dark:bg-purple-950 dark:text-purple-200">No value is stored. Each parameter file reads it from the environment variable <span className="font-mono">{secureVariable}</span> when you deploy.</p>}
           {!parameter.secure && (
             <div className="inline-flex rounded-md bg-slate-100 p-0.5 text-xs dark:bg-slate-800" role="group" aria-label={`${parameter.name} input mode`}>
               {(['value', 'expression'] as const).map(mode => (
@@ -80,7 +100,7 @@ function Field({ parameter, value, managedBy, issue, onChange }: {
               ))}
             </div>
           )}
-          {expressionMode ? (
+          {secureMode ? null : expressionMode ? (
             <Input id={id} className="font-mono text-xs" placeholder={parameter.secure ? 'e.g. adminPassword or kv.getSecret(\'name\')' : "e.g. resourceGroup().location or 'value'"} value={text}
               onChange={event => { setText(event.target.value); emit(event.target.value.trim() ? { mode: 'expression', expression: event.target.value.replace(/[\r\n]/g, ' ') } : undefined) }} />
           ) : parameter.allowedValues && parameter.allowedValues.length <= 6 ? (
@@ -145,8 +165,11 @@ function Field({ parameter, value, managedBy, issue, onChange }: {
   )
 }
 
-export function ResourceForm({ resource, schema, schemaError, versions, issues, managed, onChange, onRename, onVersion, onRemove, onClose, onRetrySchema }: {
+export function ResourceForm({ resource, parametersEnabled, parameterFileName, schema, schemaError, versions, issues, managed, onChange, onOutputs, onRename, onVersion, onRemove, onClose, onRetrySchema }: {
   resource: CanvasResource
+  parametersEnabled: boolean
+  parameterFileName?: string
+  onOutputs: (outputs: ResourceOutput[]) => void
   schema?: ModuleSchema
   schemaError?: string
   versions: string[] | null
@@ -178,6 +201,8 @@ export function ResourceForm({ resource, schema, schemaError, versions, issues, 
     onChange(next)
   }
   const latest = versions?.[0]
+  const secureVariable = (parameter: ModuleParameter) => parametersEnabled && parameter.secure ? secureEnvironmentName(resourceSymbol(resource.id, parameter.name)) : undefined
+  const selectedOutputs = new Set((resource.outputs ?? []).map(output => output.name))
   const unknown = Object.keys(resource.params).filter(key => schema && !schema.parameters.some(parameter => parameter.name === key))
   const commitName = () => {
     if (name === resource.id && deploymentName === resource.deploymentName) return
@@ -219,23 +244,44 @@ export function ResourceForm({ resource, schema, schemaError, versions, issues, 
           <button type="button" className="font-medium underline" onClick={() => onChange(Object.fromEntries(Object.entries(resource.params).filter(([key]) => !unknown.includes(key))))}>Remove them</button>
         </div>
       )}
+      {schema && parametersEnabled && parameterFileName && <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:bg-blue-950 dark:text-blue-100">Values shown are for the parameter file <strong>{parameterFileName}</strong>. Switch files with the tabs above the canvas.</p>}
       {schema && (
         <>
           <section aria-labelledby="required-heading" className="space-y-2">
             <h5 id="required-heading" className="text-sm font-semibold">Required and conditional</h5>
             {primary.length === 0 && <p className="text-xs text-slate-500">This module has no required parameters.</p>}
-            {primary.map(parameter => <Field key={parameter.name} parameter={parameter} value={resource.params[parameter.name]} managedBy={managed.get(parameter.name)} issue={issueFor.get(parameter.name)} onChange={value => update(parameter.name, value)} />)}
+            {primary.map(parameter => <Field key={parameter.name} parameter={parameter} value={resource.params[parameter.name]} managedBy={managed.get(parameter.name)} issue={issueFor.get(parameter.name)} secureVariable={secureVariable(parameter)} onChange={value => update(parameter.name, value)} />)}
           </section>
           <details className="group" open={setOptionalCount > 0 && setOptionalCount < 4}>
             <summary className="cursor-pointer text-sm font-semibold">Advanced settings <span className="font-normal text-slate-500">({schema.parameters.length - primary.length}{setOptionalCount ? `, ${setOptionalCount} set` : ''})</span></summary>
             <Input aria-label="Filter advanced settings" placeholder="Filter settings" value={filter} onChange={event => setFilter(event.target.value)} className="mt-2" />
             <div className="mt-2 space-y-2">
-              {optional.map(parameter => <Field key={parameter.name} parameter={parameter} value={resource.params[parameter.name]} managedBy={managed.get(parameter.name)} issue={issueFor.get(parameter.name)} onChange={value => update(parameter.name, value)} />)}
+              {optional.map(parameter => <Field key={parameter.name} parameter={parameter} value={resource.params[parameter.name]} managedBy={managed.get(parameter.name)} issue={issueFor.get(parameter.name)} secureVariable={secureVariable(parameter)} onChange={value => update(parameter.name, value)} />)}
             </div>
           </details>
+          {parametersEnabled && schema.outputs.length > 0 && (
+            <details open={selectedOutputs.size > 0}>
+              <summary className="cursor-pointer text-sm font-semibold">Outputs <span className="font-normal text-slate-500">({selectedOutputs.size} of {schema.outputs.length} in the template)</span></summary>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Selected outputs are declared in <span className="font-mono">main.bicep</span> so other templates and pipelines can read them.</p>
+              <ul className="mt-2 space-y-1">
+                {schema.outputs.map(output => (
+                  <li key={output.name}>
+                    <label className="flex items-center gap-2 text-xs">
+                      <input type="checkbox" checked={selectedOutputs.has(output.name)} className="rounded"
+                        onChange={event => onOutputs(event.target.checked
+                          ? [...(resource.outputs ?? []), { name: output.name, type: output.type, nullable: output.nullable }]
+                          : (resource.outputs ?? []).filter(item => item.name !== output.name))} />
+                      <span className="font-mono">{resource.id}{output.name.charAt(0).toUpperCase() + output.name.slice(1)}</span>
+                      <span className="text-slate-500">{output.type}{output.nullable ? '?' : ''}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </>
       )}
-      <p className="text-[11px] text-slate-500">Values are written to the repository. Never enter secrets; use a Bicep expression that references a secure parameter or Key Vault.</p>
+      <p className="text-[11px] text-slate-500">Values are written to the repository{parametersEnabled ? ' in the parameter files' : ''}. Never enter secrets; {parametersEnabled ? 'choose “Secure parameter” or' : 'use'} a Bicep expression that references Key Vault.</p>
       <Button type="button" variant="outline" onClick={onRemove} className="w-full text-red-700 dark:text-red-400"><Trash2 className="mr-2 h-4 w-4" /> Remove resource and its links</Button>
     </div>
   )

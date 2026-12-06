@@ -6,7 +6,7 @@ import { Boxes, ChevronRight, Github, Plus, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { importBicep } from '@/lib/canvas/import'
-import { canvasSchema, emptyCanvas } from '@/lib/canvas/model'
+import { canvasSchema, newCanvas, parameterFilePath } from '@/lib/canvas/model'
 import { CanvasEditor, type GroupContext, type OpenedCanvas } from './canvas/canvas-editor'
 
 interface Group { path: string; sha: string }
@@ -27,9 +27,20 @@ interface LoadedGroup {
   content: string
   contentHash: string
   canvas: { sha: string; content: string } | null
+  parameterFiles?: Array<{ path: string; sha: string; managed?: boolean; content?: string; contentHash?: string }>
   repositoryId: number
   installationId: number
   branch: string
+}
+
+function openedSets(data: LoadedGroup): string[] {
+  if (!data.canvas) return []
+  try {
+    const parsed = canvasSchema.safeParse(JSON.parse(data.canvas.content))
+    return parsed.success ? (parsed.data.parameterSets ?? []).map(set => set.id) : []
+  } catch {
+    return []
+  }
 }
 
 function openCanvas(data: LoadedGroup): OpenedCanvas {
@@ -44,7 +55,16 @@ function openCanvas(data: LoadedGroup): OpenedCanvas {
       const imported = importBicep(data.content)
       return { model: imported.model, drift: 'invalid', notice: `The saved canvas file could not be read, so the group was rebuilt from main.bicep: ${imported.imported} resources on the canvas, the rest kept as custom Bicep. Saving replaces the canvas file.` }
     }
-    return { model: parsed.data, drift: parsed.data.generatedHash === data.contentHash ? null : 'changed', notice: null }
+    const hashes = parsed.data.parameterHashes ?? {}
+    const outside = (parsed.data.parameterSets ?? []).filter(set => {
+      const file = data.parameterFiles?.find(item => item.path === parameterFilePath(data.path, set.id))
+      return !!file?.contentHash && hashes[set.id] !== undefined && hashes[set.id] !== file.contentHash
+    })
+    return {
+      model: parsed.data,
+      drift: parsed.data.generatedHash === data.contentHash ? null : 'changed',
+      notice: outside.length ? `${outside.map(set => `${set.id}.bicepparam`).join(', ')} ${outside.length === 1 ? 'was' : 'were'} changed in the repository. Choose what to do in the Parameters section below the canvas.` : null,
+    }
   }
   const imported = importBicep(data.content)
   return {
@@ -116,7 +136,7 @@ export function IacGroups({ projectId, role, onDirtyChange, onRepositoryChange, 
       if (!response.ok) throw new Error(data.error || 'Unable to open the IaC group.')
       setOpened({
         key: Date.now(),
-        group: { projectId, path: data.path, branch: data.branch, repositoryId: data.repositoryId, installationId: data.installationId, bicepSha: data.sha, canvasSha: data.canvas?.sha ?? null, repoContent: data.content },
+        group: { projectId, path: data.path, branch: data.branch, repositoryId: data.repositoryId, installationId: data.installationId, bicepSha: data.sha, canvasSha: data.canvas?.sha ?? null, repoContent: data.content, parameterFiles: data.parameterFiles ?? [], openedSetIds: openedSets(data) },
         canvas: openCanvas(data),
       })
     } catch (failure) {
@@ -146,8 +166,8 @@ export function IacGroups({ projectId, role, onDirtyChange, onRepositoryChange, 
     setError('')
     setOpened({
       key: Date.now(),
-      group: { projectId, path, ...repository, bicepSha: null, canvasSha: null, repoContent: '' },
-      canvas: { model: emptyCanvas(), drift: null, notice: 'New group. It exists only in this browser until you save it through a pull request.' },
+      group: { projectId, path, ...repository, bicepSha: null, canvasSha: null, repoContent: '', parameterFiles: [], openedSetIds: [] },
+      canvas: { model: newCanvas(), drift: null, notice: 'New group. It exists only in this browser until you save it through a pull request.' },
     })
   }
 
