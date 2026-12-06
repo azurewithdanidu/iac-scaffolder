@@ -36,11 +36,15 @@ export const resourceSchema = z.object({
   id: identifierSchema,
   module: z.string().regex(modulePathPattern),
   version: z.string().regex(versionPattern),
+  // At subscription scope, the resource group this module deploys into.
+  resourceGroup: identifierSchema.optional(),
   deploymentName: z.string().regex(/^[A-Za-z0-9._()-]{1,64}$/),
   position,
   params: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,79}$/), parameterValueSchema),
   outputs: z.array(resourceOutputSchema).max(60).optional(),
 }).strict()
+export const resourceGroupSchema = z.object({ id: identifierSchema, name: z.string().regex(/^[A-Za-z0-9._()-]{1,90}$/) }).strict()
+export type CanvasResourceGroup = z.infer<typeof resourceGroupSchema>
 export type CanvasResource = z.infer<typeof resourceSchema>
 
 const cidr = z.string().regex(/^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/).refine(value => {
@@ -95,6 +99,9 @@ export const canvasSchema = z.object({
   schemaVersion: z.literal(1),
   resources: z.array(resourceSchema).max(100),
   links: z.array(linkSchema).max(300),
+  // 'subscription' deploys with targetScope = 'subscription' and places each module in an existing resource group.
+  scope: z.enum(['resourceGroup', 'subscription']).optional(),
+  resourceGroups: z.array(resourceGroupSchema).max(20).optional(),
   customCode: z.string().max(512 * 1024),
   customPosition: position.optional(),
   parameterSets: z.array(parameterSetSchema).min(1).max(20).optional(),

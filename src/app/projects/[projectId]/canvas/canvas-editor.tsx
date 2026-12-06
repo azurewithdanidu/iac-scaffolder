@@ -21,6 +21,7 @@ import { IacCanvas, customNodeId, type CanvasSelection } from '../iac-canvas'
 import { AssistantPanel } from './assistant-panel'
 import { LinkPanel } from './link-panel'
 import { ParametersPanel } from './parameters-panel'
+import { ScopePanel } from './scope-panel'
 import { ResourcePalette } from './palette'
 import { ResourceForm } from './resource-form'
 import { schemaKey, useAvm } from './use-avm'
@@ -173,7 +174,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
       let id = base
       for (let index = 2; model.resources.some(resource => resource.id === id) || id === customNodeId; index++) id = `${base}${index}`
       const count = model.resources.length + (model.customCode.trim() ? 1 : 0)
-      const resource: CanvasResource = { id, module: entry.module, version: latest, deploymentName: id, position: { x: 80 + (count % 3) * 340, y: 80 + Math.floor(count / 3) * 200 }, params: {} }
+      const resource: CanvasResource = { id, module: entry.module, version: latest, deploymentName: id, position: { x: 80 + (count % 3) * 340, y: 80 + Math.floor(count / 3) * 200 }, params: {}, ...(model.scope === 'subscription' && model.resourceGroups?.[0] ? { resourceGroup: model.resourceGroups[0].id } : {}) }
       change(current => ({ ...current, resources: [...current.resources, hasParameters(current) && schema ? { ...resource, outputs: defaultOutputs(schema) } : resource] }))
       setSelection({ kind: 'resource', id })
       setPalette(false)
@@ -423,6 +424,8 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
             <ResourceForm
               key={selectedResource.id}
               resource={viewResource ?? selectedResource}
+              resourceGroups={model.scope === 'subscription' ? viewModel.resourceGroups ?? [] : undefined}
+              onResourceGroup={resourceGroup => change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, resourceGroup } : resource) }))}
               parametersEnabled={parametersOn}
               parameterFileName={parametersOn ? activeSet?.name : undefined}
               schema={schemaFor(selectedResource)}
@@ -499,6 +502,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
                 <li>Drag from one card’s handle to another to link them.</li>
                 <li>Choose <strong>Review and save</strong> to check the Bicep and open a pull request for an admin to approve.</li>
               </ol>
+              {parametersOn && <ScopePanel model={model} onChange={change} />}
               <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs dark:border-slate-700 dark:bg-slate-900">
                 <p className="font-semibold">Supported links</p>
                 <p><span className="font-medium text-teal-700">Private endpoint</span>: Storage, Key Vault, App Service and other resources with private endpoint support, to a virtual network. Creates the subnet and private DNS zone if needed.</p>

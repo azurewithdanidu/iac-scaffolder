@@ -55,6 +55,15 @@ Parameters that a link sets are marked in the resource form.
 resources they link to. It can be undone from the notice that follows, and the layout is saved
 with the canvas file.
 
+## Deployment scope
+
+Groups that use parameters can deploy at **subscription** scope. Under **Deployment scope** (shown when
+nothing is selected), choose Subscription and add the names of existing resource groups. `main.bicep`
+then starts with `targetScope = 'subscription'`, declares each group as an `existing` resource with a
+`<id>Name` parameter, and every module gets `scope: <group>`. Choose the group on each resource.
+Each parameter file can point the same template at different resource groups. Resource groups are
+not created. The `location` default that uses `resourceGroup()` is left to the module at this scope.
+
 ## Parameters, variables and outputs
 
 New groups generate a reusable template. `main.bicep` declares a `param` for every parameter of each module (with the module default),

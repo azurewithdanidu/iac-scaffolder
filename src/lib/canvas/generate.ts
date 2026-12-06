@@ -3,7 +3,7 @@ import type { ModuleParameter, ModuleSchema } from '../avm/schema'
 import type { CanvasLink, CanvasModel, CanvasResource, JsonValue } from './model'
 import type { DeclaredParameter } from './parameters'
 import {
-  flattenValue, linkKey, linkLeaves, linkSymbol, linkVariable, mapLeaves, matchesLeaf, maxParametersPerTemplate, resourceKey, resourceSymbol, secureEnvironmentName,
+  flattenValue, groupKey, groupSymbol, linkKey, linkLeaves, linkSymbol, linkVariable, mapLeaves, matchesLeaf, maxParametersPerTemplate, resourceKey, resourceSymbol, secureEnvironmentName,
   type LeafType,
 } from './parameters'
 
@@ -259,11 +259,12 @@ function hasArmExpression(value: JsonValue): boolean {
 type DefaultInfo = { kind: 'value'; value: JsonValue } | { kind: 'expression'; text: string } | { kind: 'null' } | { kind: 'required' } | { kind: 'skip' }
 
 // What the module does when the parameter is not passed, in terms the template can repeat.
-function defaultInfo(parameter: ModuleParameter): DefaultInfo {
+function defaultInfo(parameter: ModuleParameter, subscriptionScope = false): DefaultInfo {
   if (!parameter.hasDefault) return parameter.nullable ? { kind: 'null' } : { kind: 'required' }
   const value = parameter.defaultValue as JsonValue | undefined
   if (value === null || value === undefined) return parameter.nullable ? { kind: 'null' } : { kind: 'skip' }
-  if (value === '[resourceGroup().location]') return { kind: 'expression', text: 'resourceGroup().location' }
+  // resourceGroup() does not exist at subscription scope, so the module applies this default itself.
+  if (value === '[resourceGroup().location]') return subscriptionScope ? { kind: 'skip' } : { kind: 'expression', text: 'resourceGroup().location' }
   // Other Azure expressions cannot be written as a Bicep default, so the module keeps applying them.
   if (hasArmExpression(value) || (typeof value === 'number' && !Number.isInteger(value))) return { kind: 'skip' }
   return { kind: 'value', value }
@@ -304,6 +305,8 @@ function generateParameterized(model: CanvasModel, options: GenerateOptions): Ge
 
 function buildParameterized(model: CanvasModel, options: GenerateOptions, compact: Set<string>): GeneratedBicep {
   const issues: GenerationIssue[] = []
+  const subscriptionScope = model.scope === 'subscription'
+  const groups = subscriptionScope ? model.resourceGroups ?? [] : []
   const resources = new Map(model.resources.map(resource => [resource.id, resource]))
   const declarations = new Map<string, Declaration>()
   const declare = (declaration: Declaration): BicepExpression => {
@@ -332,7 +335,7 @@ function buildParameterized(model: CanvasModel, options: GenerateOptions, compac
         continue
       }
       if (!explicit && parameter?.secure) continue
-      const info: DefaultInfo = parameter ? defaultInfo(parameter) : { kind: 'required' }
+      const info: DefaultInfo = parameter ? defaultInfo(parameter, subscriptionScope) : { kind: 'required' }
       const wholeDefault = info.kind === 'value' ? info.value : info.kind === 'null' ? null : undefined
       const common = { secure: false, owner: resource.id, ...(wholeDefault !== undefined ? { wholeDefault } : {}) }
       if (explicit) {
@@ -506,15 +509,29 @@ function buildParameterized(model: CanvasModel, options: GenerateOptions, compac
   }
 
   const blocks: Array<{ target: string; text: string }> = []
+  const groupIds = new Set(groups.map(group => group.id))
+  for (const group of groups) {
+    const name = declare({ key: groupKey(group.id), symbol: groupSymbol(group.id), type: 'string', secure: false, owner: group.id, description: `Name of the existing resource group ${group.id}`, explicit: true, primaryValue: group.name })
+    blocks.push({ target: group.id, text: `resource ${group.id} 'Microsoft.Resources/resourceGroups@2022-09-01' existing = {\n  name: ${name.text}\n}` })
+  }
+  const scopeOf = (resource: CanvasModel['resources'][number]) => {
+    if (!subscriptionScope) return ''
+    if (!resource.resourceGroup || !groupIds.has(resource.resourceGroup)) {
+      issues.push({ target: resource.id, message: `Choose a resource group for ${resource.id}.` })
+      return ''
+    }
+    return `\n  scope: ${resource.resourceGroup}`
+  }
   for (const resource of model.resources) {
-    blocks.push({ target: resource.id, text: `module ${resource.id} 'br/public:${resource.module}:${resource.version}' = {\n  name: ${bicepString(resource.deploymentName)}\n  params: ${renderValue(paramsOf(resource.id), '  ')}\n}` })
+    blocks.push({ target: resource.id, text: `module ${resource.id} 'br/public:${resource.module}:${resource.version}' = {\n  name: ${bicepString(resource.deploymentName)}${scopeOf(resource)}\n  params: ${renderValue(paramsOf(resource.id), '  ')}\n}` })
   }
   for (const zone of dnsZones) {
     const zoneParams: Record<string, BicepValue> = {
       name: zoneName(zone),
       virtualNetworkLinks: Array.from(zones.get(zone) ?? []).sort().map(network => ({ virtualNetworkResourceId: new BicepExpression(`${network}.outputs.resourceId`) })),
     }
-    blocks.push({ target: 'dns', text: `module ${dnsZoneSymbol(zone)} 'br/public:${dnsZoneModule}:${model.dnsZoneModuleVersion ?? '0.0.0'}' = {\n  name: ${bicepString(dnsZoneSymbol(zone).slice(0, 64))}\n  params: ${renderValue(zoneParams, '  ')}\n}` })
+    const firstNetwork = resources.get(Array.from(zones.get(zone) ?? []).sort()[0])
+    blocks.push({ target: 'dns', text: `module ${dnsZoneSymbol(zone)} 'br/public:${dnsZoneModule}:${model.dnsZoneModuleVersion ?? '0.0.0'}' = {\n  name: ${bicepString(dnsZoneSymbol(zone).slice(0, 64))}${firstNetwork ? scopeOf(firstNetwork) : ''}\n  params: ${renderValue(zoneParams, '  ')}\n}` })
   }
   const outputs: Array<{ target: string; name: string; text: string }> = []
   for (const resource of model.resources) {
@@ -539,6 +556,7 @@ function buildParameterized(model: CanvasModel, options: GenerateOptions, compac
   for (const item of usedVariables) claim(item.name, item.owner)
   for (const item of outputs) claim(item.name, item.target)
   for (const resource of model.resources) claim(resource.id, resource.id)
+  for (const group of groups) claim(group.id, group.id)
   if (used.length > maxParametersPerTemplate) issues.push({ target: 'parameters', message: `This group has ${used.length} parameters; Bicep allows at most ${maxParametersPerTemplate}. Split it into more groups.` })
 
   const custom = model.customCode.trim()
@@ -548,7 +566,7 @@ function buildParameterized(model: CanvasModel, options: GenerateOptions, compac
 
   const lines: string[] = [generatedHeader]
   const ranges: GeneratedBicep['ranges'] = []
-  if (!/^\s*targetScope\s*=/m.test(custom)) lines.push('', "targetScope = 'resourceGroup'")
+  if (!/^\s*targetScope\s*=/m.test(custom)) lines.push('', `targetScope = '${subscriptionScope ? 'subscription' : 'resourceGroup'}'`)
   const push = (target: string, block: string) => {
     lines.push('')
     const start = lines.length + 1
@@ -586,6 +604,7 @@ function buildParameterized(model: CanvasModel, options: GenerateOptions, compac
 
 // The value the primary design holds for a parameter.
 function baseValueOf(model: CanvasModel, declaration: Declaration): JsonValue {
+  if (declaration.key.startsWith('rg:')) return model.resourceGroups?.find(group => groupKey(group.id) === declaration.key)?.name ?? ''
   const [owner] = declaration.key.split('.')
   if (declaration.key.startsWith('link:')) {
     const link = model.links.find(item => `link:${item.id}` === declaration.key.slice(0, declaration.key.indexOf('.')))

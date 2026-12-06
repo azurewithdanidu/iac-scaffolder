@@ -165,8 +165,10 @@ function Field({ parameter, value, managedBy, issue, secureVariable, onChange }:
   )
 }
 
-export function ResourceForm({ resource, parametersEnabled, parameterFileName, schema, schemaError, versions, issues, managed, onChange, onOutputs, onRename, onVersion, onRemove, onClose, onRetrySchema }: {
+export function ResourceForm({ resource, resourceGroups, onResourceGroup, parametersEnabled, parameterFileName, schema, schemaError, versions, issues, managed, onChange, onOutputs, onRename, onVersion, onRemove, onClose, onRetrySchema }: {
   resource: CanvasResource
+  resourceGroups?: Array<{ id: string; name: string }>
+  onResourceGroup: (id: string) => void
   parametersEnabled: boolean
   parameterFileName?: string
   onOutputs: (outputs: ResourceOutput[]) => void
@@ -228,6 +230,17 @@ export function ResourceForm({ resource, parametersEnabled, parameterFileName, s
           <Input id="resource-deployment" value={deploymentName} onChange={event => setDeploymentName(event.target.value)} onBlur={commitName} onKeyDown={event => { if (event.key === 'Enter') commitName() }} /></div>
       </div>
       {nameError && <p role="alert" className="text-xs text-red-700 dark:text-red-400">{nameError}</p>}
+      {resourceGroups && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label htmlFor="resource-group" className="font-medium">Resource group</label>
+          <select id="resource-group" value={resource.resourceGroup ?? ''} onChange={event => onResourceGroup(event.target.value)}
+            className="rounded-md border border-slate-300 bg-white px-2 py-1 dark:border-slate-600 dark:bg-slate-950">
+            <option value="" disabled>Choose a resource group</option>
+            {resourceGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+          </select>
+          {resourceGroups.length === 0 && <span className="text-slate-500">Add one under Deployment scope.</span>}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <label htmlFor="resource-version" className="font-medium">Version</label>
         <select id="resource-version" value={resource.version} onChange={event => onVersion(event.target.value)} disabled={!versions}

@@ -129,3 +129,26 @@ test('saving needs module details: strict generation reports a resource whose mo
   assert.deepEqual(generateBicep(model, { schemaFor: () => undefined }).issues, [])
   assert.match(generateBicep(model, { schemaFor: () => undefined, strict: true }).issues[0].message, /could not be loaded/)
 })
+
+test('subscription scope declares existing resource groups, scopes modules to them and edits their names per file', () => {
+  const model: CanvasModel = {
+    ...design(), scope: 'subscription', resourceGroups: [{ id: 'appRg', name: 'rg-app' }],
+    resources: [{ ...design().resources[0], resourceGroup: 'appRg' }],
+  }
+  const generated = generate(model)
+  assert.deepEqual(generated.issues, [])
+  assert.match(generated.content, /targetScope = 'subscription'/)
+  assert.match(generated.content, /param appRgName string\n/)
+  assert.match(generated.content, /resource appRg 'Microsoft\.Resources\/resourceGroups@2022-09-01' existing = \{\n  name: appRgName\n\}/)
+  assert.match(generated.content, /module storage .*= \{\n  name: 'storage'\n  scope: appRg\n/)
+  assert.doesNotMatch(generated.content, /resourceGroup\(\)\.location|location: storageLocation/)
+  assert.match(generated.parameterFiles[0].content, /param appRgName = 'rg-app'/)
+
+  const withProd = addParameterSet(model, { name: 'prod' }).model
+  const edited = setParameterValue(withProd, 'prod', 'rg:appRg', 'rg-prod')
+  assert.match(generate(edited).parameterFiles[1].content, /param appRgName = 'rg-prod'/)
+  assert.equal(generate(setParameterValue(edited, 'default', 'rg:appRg', 'rg-new')).parameterFiles[0].content.includes("param appRgName = 'rg-new'"), true)
+
+  const unplaced = generate({ ...model, resources: [design().resources[0]] })
+  assert.match(unplaced.issues[0].message, /Choose a resource group/)
+})
