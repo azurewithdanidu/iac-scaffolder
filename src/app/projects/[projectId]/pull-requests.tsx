@@ -19,7 +19,7 @@ interface Submission {
 
 const statusLabel: Record<Submission['status'], string> = { open: 'Awaiting review', merged: 'Merged', rejected: 'Rejected', closed: 'Closed on GitHub' }
 
-export function PullRequests({ projectId, refreshKey, canDecide, onMerged }: { projectId: string; refreshKey: number; canDecide: boolean; onMerged: () => void }) {
+export function PullRequests({ projectId, refreshKey, canDecide, showEmpty = false, onMerged }: { projectId: string; refreshKey: number; canDecide: boolean; showEmpty?: boolean; onMerged: () => void }) {
   const [submissions, setSubmissions] = useState<Submission[] | null>(null)
   const [admin, setAdmin] = useState(false)
   const [error, setError] = useState('')
@@ -73,7 +73,7 @@ export function PullRequests({ projectId, refreshKey, canDecide, onMerged }: { p
     }
   }
 
-  if (!submissions || (submissions.length === 0 && !error)) return null
+  if (!submissions || (submissions.length === 0 && !error && !showEmpty)) return null
   const open = submissions.filter(item => item.status === 'open')
   const recent = submissions.filter(item => item.status !== 'open').slice(0, 5)
 

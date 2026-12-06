@@ -44,7 +44,7 @@ export function ProjectWorkspace({ project }: { project: AccessibleProject }) {
             </Link>
           </div>
         </div>
-        <PullRequests projectId={project.id} refreshKey={prKey} canDecide={project.role === 'admin'} onMerged={() => { setPrKey(value => value + 1); setGroupsKey(value => value + 1) }} />
+        {project.role !== 'admin' && <PullRequests projectId={project.id} refreshKey={prKey} canDecide={false} onMerged={() => { setPrKey(value => value + 1); setGroupsKey(value => value + 1) }} />}
         <IacGroups key={groupsKey} projectId={project.id} role={project.role} onDirtyChange={setHasUnsavedChanges} onRepositoryChange={setRepository} onSubmitted={() => setPrKey(value => value + 1)} />
       </main>
     </AppShell>

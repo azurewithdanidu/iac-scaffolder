@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { signOut } from 'next-auth/react'
-import { Boxes, Building2, Folder, GitBranch, LayoutDashboard, Menu, Settings, Sparkles, X, LogOut } from 'lucide-react'
+import { Boxes, Building2, GitPullRequest, Folder, GitBranch, LayoutDashboard, Menu, Settings, Sparkles, X, LogOut } from 'lucide-react'
 import { ThemeToggle } from '@/components/theme-toggle'
 import type { OrganizationRole, OrganizationSummary, ProjectRole } from '@/lib/project-store'
 
@@ -79,6 +79,7 @@ export function AppShell({ children, project, canLeave = () => true }: AppShellP
             <SectionLabel>{project.name}</SectionLabel>
             {project.organizationName && <p className="px-3 pb-1 text-xs text-slate-500 dark:text-slate-400">{project.organizationName}</p>}
             <NavLink href={`/projects/${project.id}`} icon={LayoutDashboard} pathname={pathname} onNavigate={guard}><span className="truncate">Overview</span></NavLink>
+            {isProjectAdmin && <NavLink href={`/projects/${project.id}/approvals`} icon={GitPullRequest} pathname={pathname} onNavigate={guard}><span className="truncate">Approvals</span></NavLink>}
             {isProjectAdmin && <NavLink href={`/projects/${project.id}/repository`} icon={GitBranch} pathname={pathname} onNavigate={guard}><span className="truncate">Repository</span></NavLink>}
             <NavLink href={`/projects/${project.id}/settings`} icon={Settings} pathname={pathname} onNavigate={guard}><span className="truncate">{isProjectAdmin ? 'Settings and people' : 'Settings'}</span></NavLink>
           </>
