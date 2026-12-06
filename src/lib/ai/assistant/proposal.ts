@@ -3,6 +3,7 @@ import type { ModuleSchema } from '../../avm/schema'
 import { compareVersions } from '../../avm/schema'
 import { gridPosition } from '../../canvas/import'
 import { createLink, dnsZoneModule, linkOptions, privateLinkServices, ruleInfo } from '../../canvas/links'
+import { defaultOutputs, hasParameters } from '../../canvas/parameters'
 import { identifierSchema, jsonValueSchema, subnetSchema, type CanvasLink, type CanvasModel, type CanvasResource, type ParameterValue } from '../../canvas/model'
 
 const parameterInput = z.union([
@@ -142,6 +143,7 @@ export async function applyProposal(model: CanvasModel, rawOperations: unknown[]
         const converted = convertParameters(operation.params ?? {}, schema, new Set())
         if (converted.error) { fail(converted.error); continue }
         resource.params = converted.values
+        if (hasParameters(next)) resource.outputs = defaultOutputs(schema)
         next.resources.push(resource)
         results.push({ description: describe(operation) + (operation.version && operation.version !== version ? ` using ${version} because ${operation.version} is not published` : ''), applied: true })
       } else if (operation.op === 'update_resource') {
@@ -212,7 +214,7 @@ export function latestFirst(versions: string[]): string[] {
   return [...versions].sort((left, right) => compareVersions(right, left))
 }
 
-export const systemPrompt = `You are the CloudBlueprint infrastructure design assistant. You help users design Azure infrastructure on a visual canvas built from Azure Verified Modules (AVM) for Bicep. You cannot save, commit or deploy anything. You only propose canvas changes, which the user reviews and accepts or discards.
+export const systemPrompt = `You are the CloudBlueprint infrastructure design assistant. You help users design Azure infrastructure on a visual canvas built from Azure Verified Modules (AVM) for Bicep. You cannot save, commit or deploy anything. You only propose canvas changes, which the user reviews and accepts or discards. Values you set go into the primary parameter file; the template declares them as parameters. Never put secrets in values.
 
 Rules:
 - Use search_modules and get_module to find modules, versions and parameters. Never invent module paths, versions, parameter names, output names or roles.

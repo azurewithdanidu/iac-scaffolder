@@ -20,8 +20,17 @@ const position = z.object({ x: z.number().finite(), y: z.number().finite() }).st
 export const parameterValueSchema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('value'), value: jsonValueSchema }).strict(),
   z.object({ mode: z.literal('expression'), expression: z.string().trim().min(1).max(2000).regex(/^[^\r\n]+$/) }).strict(),
+  // A secure parameter: no value is stored; each parameter file reads it from an environment variable.
+  z.object({ mode: z.literal('secure'), type: z.enum(['string', 'object']) }).strict(),
 ])
 export type ParameterValue = z.infer<typeof parameterValueSchema>
+
+export const resourceOutputSchema = z.object({
+  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,79}$/),
+  type: z.enum(['string', 'int', 'bool', 'array', 'object']),
+  nullable: z.boolean(),
+}).strict()
+export type ResourceOutput = z.infer<typeof resourceOutputSchema>
 
 export const resourceSchema = z.object({
   id: identifierSchema,
@@ -30,6 +39,7 @@ export const resourceSchema = z.object({
   deploymentName: z.string().regex(/^[A-Za-z0-9._()-]{1,64}$/),
   position,
   params: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,79}$/), parameterValueSchema),
+  outputs: z.array(resourceOutputSchema).max(60).optional(),
 }).strict()
 export type CanvasResource = z.infer<typeof resourceSchema>
 
@@ -71,21 +81,46 @@ export const linkSchema = z.discriminatedUnion('rule', [
 export type CanvasLink = z.infer<typeof linkSchema>
 export type LinkRule = CanvasLink['rule']
 
+// One parameter set is one .bicepparam file. The first set is the primary one: its values live in the
+// resources and links themselves. Other sets hold full or partial overrides keyed by parameter key.
+export const parameterSetSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
+  name: z.string().trim().min(1).max(60),
+  environment: z.string().trim().max(30).optional(),
+  values: z.record(z.string().min(1).max(200), jsonValueSchema),
+}).strict()
+export type ParameterSet = z.infer<typeof parameterSetSchema>
+
 export const canvasSchema = z.object({
   schemaVersion: z.literal(1),
   resources: z.array(resourceSchema).max(100),
   links: z.array(linkSchema).max(300),
   customCode: z.string().max(512 * 1024),
   customPosition: position.optional(),
+  parameterSets: z.array(parameterSetSchema).min(1).max(20).optional(),
   dnsZoneModuleVersion: z.string().regex(versionPattern).optional(),
   generatedHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  parameterHashes: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), z.string().regex(/^[a-f0-9]{64}$/)).optional(),
 }).strict()
 export type CanvasModel = z.infer<typeof canvasSchema>
 
 export const emptyCanvas = (): CanvasModel => ({ schemaVersion: 1, resources: [], links: [], customCode: '' })
+export const defaultParameterSet = (): ParameterSet => ({ id: 'default', name: 'default', values: {} })
+// New groups start with parameters enabled; groups saved before parameters existed keep inline values until upgraded.
+export const newCanvas = (): CanvasModel => ({ ...emptyCanvas(), parameterSets: [defaultParameterSet()] })
 
 export function canvasPath(groupPath: string): string {
   return `.cloudblueprint/groups/${groupPath}.canvas.json`
+}
+
+export function parameterFilePath(groupPath: string, setId: string): string {
+  const slash = groupPath.lastIndexOf('/')
+  return `${slash >= 0 ? groupPath.slice(0, slash + 1) : ''}parameters/${setId}.bicepparam`
+}
+
+export function parameterFileDirectory(groupPath: string): string {
+  const slash = groupPath.lastIndexOf('/')
+  return `${slash >= 0 ? groupPath.slice(0, slash + 1) : ''}parameters/`
 }
 
 export function serializeCanvas(model: CanvasModel): string {

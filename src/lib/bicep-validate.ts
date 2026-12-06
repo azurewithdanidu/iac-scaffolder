@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { mkdtemp, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import type { GeneratedBicep } from './canvas/generate'
@@ -10,6 +10,7 @@ export interface BicepDiagnostic {
   message: string
   line: number
   target?: string
+  file?: string
 }
 
 export type BicepValidation =
@@ -59,8 +60,34 @@ async function slot<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+interface RunResult { code: number | null; output: string; missing: boolean }
+
+function runBicep(bicepPath: string, args: string[], cwd: string, extraEnv: Record<string, string> = {}): Promise<RunResult> {
+  return new Promise(resolve => {
+    execFile(bicepPath, args, {
+      cwd,
+      timeout: 120000,
+      maxBuffer: 32 * 1024 * 1024,
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? cwd, DOTNET_CLI_TELEMETRY_OPTOUT: '1', BICEP_TRACING_ENABLED: 'false', ...extraEnv } as unknown as NodeJS.ProcessEnv,
+    }, (error, _stdout, stderr) => {
+      const code = error && typeof (error as NodeJS.ErrnoException).code === 'number' ? Number((error as NodeJS.ErrnoException).code) : error ? 1 : 0
+      resolve({ code, output: String(stderr), missing: (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' })
+    })
+  })
+}
+
+// Parameter files must only declare parameters; secure values are replaced by throwaway environment variables.
+function unsafeParameterFile(content: string): string | null {
+  if (/\bload[A-Za-z]*\s*\(/.test(content)) return 'A parameter file uses a load function that reads local files.'
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.trim() || line.startsWith('//') || line.startsWith('using ') || line.startsWith('param ') || /^[\s\]\[{}),]/.test(line) || /^\s+[A-Za-z_'][^\n]*$/.test(line)) continue
+    return 'A parameter file has content that is not a parameter.'
+  }
+  return null
+}
+
 export async function validateBicep(generated: GeneratedBicep, bicepPath = process.env.BICEP_PATH || 'bicep'): Promise<BicepValidation> {
-  const unsafe = unsafeForServerBuild(generated.content)
+  const unsafe = unsafeForServerBuild(generated.content) ?? generated.parameterFiles.map(file => unsafeParameterFile(file.content)).find(Boolean)
   if (unsafe) return { status: 'skipped', reason: `${unsafe} Validate this file in your repository or pipeline.`, diagnostics: [] }
   return slot(async () => {
     const directory = await mkdtemp(join(tmpdir(), 'cloudblueprint-bicep-'))
@@ -68,21 +95,26 @@ export async function validateBicep(generated: GeneratedBicep, bicepPath = proce
       const file = join(directory, 'main.bicep')
       await writeFile(file, generated.content, { mode: 0o600 })
       await writeFile(join(directory, 'bicepconfig.json'), '{}\n', { mode: 0o600 })
-      const result = await new Promise<{ code: number | null; output: string; missing: boolean }>(resolve => {
-        execFile(bicepPath, ['build', file, '--stdout'], {
-          cwd: directory,
-          timeout: 120000,
-          maxBuffer: 32 * 1024 * 1024,
-          env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? directory, DOTNET_CLI_TELEMETRY_OPTOUT: '1', BICEP_TRACING_ENABLED: 'false' } as unknown as NodeJS.ProcessEnv,
-        }, (error, _stdout, stderr) => {
-          const code = error && typeof (error as NodeJS.ErrnoException).code === 'number' ? Number((error as NodeJS.ErrnoException).code) : error ? 1 : 0
-          resolve({ code, output: String(stderr), missing: (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' })
-        })
-      })
+      const result = await runBicep(bicepPath, ['build', file, '--stdout'], directory)
       if (result.missing) return { status: 'unavailable', reason: 'The Bicep CLI is not installed on the server. Install it or set BICEP_PATH to enable validation.', diagnostics: [] }
       const diagnostics = parseDiagnostics(result.output, generated)
       if (result.code !== 0 && !diagnostics.some(item => item.level === 'error')) {
         diagnostics.push({ level: 'error', code: 'build', message: 'Bicep could not compile the template. Check network access to the public registry and try again.', line: 1 })
+      }
+      if (!diagnostics.some(item => item.level === 'error') && generated.parameterFiles.length) {
+        await mkdir(join(directory, 'parameters'), { recursive: true })
+        for (const parameterFile of generated.parameterFiles) {
+          const path = join(directory, 'parameters', parameterFile.fileName)
+          await writeFile(path, parameterFile.content, { mode: 0o600 })
+          const names = Array.from(parameterFile.content.matchAll(/readEnvironmentVariable\('([A-Z0-9_]+)'\)/g), match => match[1])
+          const built = await runBicep(bicepPath, ['build-params', path, '--stdout'], directory, Object.fromEntries(names.map(name => [name, 'placeholder'])))
+          const own = built.output.split(/\r?\n/).filter(line => line.includes('.bicepparam('))
+          const found = parseDiagnostics(own.join('\n'), { ranges: [] })
+          for (const item of found) diagnostics.push({ ...item, file: `parameters/${parameterFile.fileName}`, target: `parameters:${parameterFile.setId}` })
+          if (built.code !== 0 && !found.some(item => item.level === 'error')) {
+            diagnostics.push({ level: 'error', code: 'build-params', message: `Bicep could not compile the parameter file ${parameterFile.name}.`, line: 1, file: `parameters/${parameterFile.fileName}`, target: `parameters:${parameterFile.setId}` })
+          }
+        }
       }
       return { status: diagnostics.some(item => item.level === 'error') ? 'failed' : 'passed', diagnostics }
     } finally {

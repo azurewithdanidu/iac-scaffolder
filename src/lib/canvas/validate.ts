@@ -49,8 +49,13 @@ export function validateCanvas(model: CanvasModel, schemas: Map<string, ModuleSc
         continue
       }
       if (value.mode === 'expression') continue
+      if (value.mode === 'secure') {
+        if (!model.parameterSets?.length) issues.push({ target: resource.id, level: 'error', parameter: name, message: `${name} needs parameters. Upgrade this group to parameters first.` })
+        else if (!parameter.secure) issues.push({ target: resource.id, level: 'error', parameter: name, message: `${name} is not a secure parameter of this module.` })
+        continue
+      }
       if (parameter.secure) {
-        issues.push({ target: resource.id, level: 'error', parameter: name, message: `${name} is secure. Use an expression such as a parameter or Key Vault reference instead of storing the value in the repository.` })
+        issues.push({ target: resource.id, level: 'error', parameter: name, message: `${name} is secure. Choose "Secure parameter" or a Bicep expression instead of storing the value in the repository.` })
       } else if (value.value !== null && !matchesType(value.value, parameter.type)) {
         issues.push({ target: resource.id, level: 'error', parameter: name, message: `${name} must be a ${parameter.type === 'int' ? 'whole number' : parameter.type === 'bool' ? 'true or false value' : parameter.type}.` })
       } else if (parameter.allowedValues && value.value !== null && !parameter.allowedValues.includes(value.value as string | number | boolean)) {
@@ -70,6 +75,8 @@ export function validateCanvas(model: CanvasModel, schemas: Map<string, ModuleSc
       }
     }
   }
+  const setIds = model.parameterSets?.map(set => set.id) ?? []
+  if (new Set(setIds).size !== setIds.length) issues.push({ target: 'parameters', level: 'error', message: 'Two parameter files use the same identifier.' })
   for (const issue of generateBicep(model).issues) issues.push({ target: issue.target, level: 'error', message: issue.message })
   return issues
 }

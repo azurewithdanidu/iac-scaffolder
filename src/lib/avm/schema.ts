@@ -14,6 +14,7 @@ export interface ModuleParameter {
 
 export interface ModuleOutput {
   name: string
+  type: ParameterType
   nullable: boolean
 }
 
@@ -93,7 +94,10 @@ export function parseModuleSchema(module: string, version: string, template: Arm
   })
   const order: Record<Requirement, number> = { required: 0, conditional: 1, optional: 2 }
   parameters.sort((left, right) => order[left.requirement] - order[right.requirement] || left.name.localeCompare(right.name))
-  const outputs = Object.entries((template.outputs ?? {}) as Record<string, ArmType>).map(([name, raw]) => ({ name, nullable: raw.nullable === true }))
+  const outputs = Object.entries((template.outputs ?? {}) as Record<string, ArmType>).map(([name, raw]) => {
+    const definition = resolve(template, raw)
+    return { name, type: parameterType(definition.type).type, nullable: raw.nullable === true || definition.nullable === true }
+  })
   const roleMap = ((template.variables ?? {}) as Record<string, unknown>).builtInRoleNames
   return {
     module,

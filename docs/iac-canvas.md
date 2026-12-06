@@ -55,6 +55,18 @@ Parameters that a link sets are marked in the resource form.
 resources they link to. It can be undone from the notice that follows, and the layout is saved
 with the canvas file.
 
+## Parameters, variables and outputs
+
+New groups generate a reusable template. `main.bicep` declares a `param` for every value you set,
+`var`s for values built from links (such as subnet IDs and combined lists), and `output`s you
+choose. The values live in **parameter files** (`parameters/<name>.bicepparam`), one per
+environment, so the same template can be deployed many times. Use the tabs above the canvas to
+switch parameter files, and **New parameter file** to add one. See
+[Parameter files](./parameter-files.md).
+
+Groups saved before this feature keep their inline values until you choose **Upgrade to
+parameters**.
+
 ## Existing Bicep
 
 Groups without a canvas file are imported when opened. Modules previously added with the
@@ -81,11 +93,15 @@ check did not run. For safety, the server does not compile templates that use lo
 `load*()` functions, imports or modules outside the public AVM registry; validate those in your
 repository or pipeline instead.
 
-**Review and save** shows the line changes to `main.bicep`. Saving opens a pull request and does
-nothing else: CloudBlueprint never commits to the default branch. It creates a branch named
-`cloudblueprint/<group>-<timestamp>` with `main.bicep` and
-`.cloudblueprint/groups/<path>.canvas.json`, then opens a pull request into the default branch.
-The save stops if either file changed on GitHub since the group was opened.
+Checking also compiles every parameter file against the template with `bicep build-params`, using
+placeholder values for secure parameters.
+
+**Review and save** shows the line changes to `main.bicep` and to each parameter file, including
+new and deleted files. Saving opens a pull request and does nothing else: CloudBlueprint never
+commits to the default branch. It creates a branch named `cloudblueprint/<group>-<timestamp>` with
+`main.bicep`, the parameter files and `.cloudblueprint/groups/<path>.canvas.json`, then opens a
+pull request into the default branch. The save stops if any of these files changed on GitHub since
+the group was opened.
 
 If the pull request cannot be opened, for example because the GitHub App lacks **Pull requests:
 read and write**, the branch is deleted again and nothing is saved. A pull request needs an
