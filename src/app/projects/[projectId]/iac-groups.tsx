@@ -27,7 +27,7 @@ interface LoadedGroup {
   content: string
   contentHash: string
   canvas: { sha: string; content: string } | null
-  parameterFiles?: Array<{ path: string; sha: string; content?: string; contentHash?: string }>
+  parameterFiles?: Array<{ path: string; sha: string; managed?: boolean; content?: string; contentHash?: string }>
   repositoryId: number
   installationId: number
   branch: string
@@ -62,8 +62,8 @@ function openCanvas(data: LoadedGroup): OpenedCanvas {
     })
     return {
       model: parsed.data,
-      drift: parsed.data.generatedHash === data.contentHash && outside.length === 0 ? null : 'changed',
-      notice: outside.length ? `${outside.map(set => parameterFilePath(data.path, set.id)).join(', ')} changed outside CloudBlueprint. Saving replaces ${outside.length === 1 ? 'it' : 'them'} with the canvas version; the review shows the differences.` : null,
+      drift: parsed.data.generatedHash === data.contentHash ? null : 'changed',
+      notice: outside.length ? `${outside.map(set => `${set.id}.bicepparam`).join(', ')} ${outside.length === 1 ? 'was' : 'were'} changed in the repository. Choose what to do in the Parameters section below the canvas.` : null,
     }
   }
   const imported = importBicep(data.content)

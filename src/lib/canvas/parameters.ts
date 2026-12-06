@@ -2,6 +2,9 @@ import type { ModuleSchema } from '../avm/schema'
 import { defaultParameterSet, type CanvasLink, type CanvasModel, type JsonValue, type ParameterSet, type ParameterValue, type ResourceOutput } from './model'
 
 export type LeafType = 'string' | 'int' | 'bool' | 'array' | 'object'
+
+// One parameter the generated template declares, with the key its values are stored under.
+export interface DeclaredParameter { key: string; symbol: string; type: LeafType; secure: boolean; owner: string; description: string }
 export interface Leaf { path: string[]; type: LeafType; value: JsonValue }
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -219,29 +222,69 @@ export function commitLink(model: CanvasModel, link: CanvasLink, setId: string |
 
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'set'
 
-export function uniqueSetId(model: CanvasModel, name: string): string {
+export function uniqueSetId(model: CanvasModel, name: string, reserved: string[] = []): string {
   const base = slug(name)
-  const taken = new Set(model.parameterSets?.map(set => set.id))
+  const taken = new Set([...(model.parameterSets?.map(set => set.id) ?? []), ...reserved])
   let id = base
   for (let index = 2; taken.has(id); index++) id = `${base.slice(0, 36)}-${index}`
   return id
 }
 
 // A full copy of every value as `fromId` sees it, so later edits to other sets do not leak into the copy.
-export function addParameterSet(model: CanvasModel, input: { name: string; environment?: string; fromId?: string }): { model: CanvasModel; id: string } {
+export function addParameterSet(model: CanvasModel, input: { name: string; environment?: string; fromId?: string; reserved?: string[] }): { model: CanvasModel; id: string } {
   const sets = model.parameterSets ?? [defaultParameterSet()]
   const withSets = { ...model, parameterSets: sets }
   const source = applySet(withSets, input.fromId ?? sets[0].id)
   const values: Record<string, JsonValue> = {}
   for (const [key, entry] of Array.from(baseValues(source))) values[key] = entry.value
-  const id = uniqueSetId(withSets, input.name)
+  const id = uniqueSetId(withSets, input.name, input.reserved)
   const environment = input.environment?.trim()
-  return { id, model: { ...withSets, parameterSets: [...sets, { id, name: input.name.trim(), ...(environment ? { environment } : {}), values }] } }
+  return { id, model: { ...withSets, parameterSets: [...sets, { id, name: id, ...(environment ? { environment } : {}), values }] } }
 }
 
-export function renameParameterSet(model: CanvasModel, setId: string, input: { name: string; environment?: string }): CanvasModel {
+// Renaming changes the file name, so the old file is deleted and the new one written when the group is saved.
+export function renameParameterSet(model: CanvasModel, setId: string, input: { name: string; environment?: string; reserved?: string[] }): { model: CanvasModel; id: string } {
   const environment = input.environment?.trim()
-  return mapSets(model, set => set.id === setId ? { id: set.id, name: input.name.trim(), ...(environment ? { environment } : {}), values: set.values } : set)
+  const others = (model.parameterSets ?? []).filter(set => set.id !== setId).map(set => set.id)
+  const id = slug(input.name) === setId ? setId : uniqueSetId({ ...model, parameterSets: [] }, input.name, [...others, ...(input.reserved ?? [])])
+  return { id, model: mapSets(model, set => set.id === setId ? { id, name: id, ...(environment ? { environment } : {}), values: set.values } : set) }
+}
+
+const keyParts = (key: string) => {
+  if (key.startsWith('link:')) {
+    const dot = key.indexOf('.')
+    return { link: { id: key.slice(5, dot), field: key.slice(dot + 1) } }
+  }
+  const [resourceId, parameter, ...path] = key.split('.')
+  return { resource: { id: resourceId, parameter, path } }
+}
+
+function setAtPath(value: JsonValue, path: string[], leaf: JsonValue): JsonValue {
+  if (!path.length) return leaf
+  if (!isPlainObject(value)) return value
+  return { ...value, [path[0]]: setAtPath(value[path[0]], path.slice(1), leaf) }
+}
+
+// Sets one value as one parameter file sees it. Values in the primary file live in the design itself.
+export function setParameterValue(model: CanvasModel, setId: string, key: string, value: JsonValue): CanvasModel {
+  const index = indexOfSet(model, setId)
+  if (index < 0) return model
+  if (index > 0) return mapSets(model, (set, position) => position === index ? { ...set, values: { ...set.values, [key]: value } } : set)
+  const parts = keyParts(key)
+  if (parts.link) {
+    const { id, field } = parts.link
+    if (typeof value !== 'string') return model
+    return { ...model, links: model.links.map(link => link.id === id ? withLinkLeaves(link, (name, current) => name === field ? value : current) : link) }
+  }
+  const { id, parameter, path } = parts.resource as { id: string; parameter: string; path: string[] }
+  return {
+    ...model,
+    resources: model.resources.map(resource => {
+      const current = resource.params[parameter]
+      if (resource.id !== id || current?.mode !== 'value') return resource
+      return { ...resource, params: { ...resource.params, [parameter]: { mode: 'value' as const, value: setAtPath(current.value, path, value) } } }
+    }),
+  }
 }
 
 // Gives every non-primary set an explicit value for every key, so changing the primary set cannot alter them.

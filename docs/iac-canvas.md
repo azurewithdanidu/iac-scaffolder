@@ -60,8 +60,8 @@ with the canvas file.
 New groups generate a reusable template. `main.bicep` declares a `param` for every value you set,
 `var`s for values built from links (such as subnet IDs and combined lists), and `output`s you
 choose. The values live in **parameter files** (`parameters/<name>.bicepparam`), one per
-environment, so the same template can be deployed many times. Use the tabs above the canvas to
-switch parameter files, and **New parameter file** to add one. See
+environment, so the same template can be deployed many times. Use the **Parameters** section below the
+canvas to switch parameter files, and **New parameter file** to add one. See
 [Parameter files](./parameter-files.md).
 
 Groups saved before this feature keep their inline values until you choose **Upgrade to

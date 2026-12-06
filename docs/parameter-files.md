@@ -39,11 +39,18 @@ Bicep allows at most 256 parameters per template, and CloudBlueprint warns when 
 
 ## Using several parameter files
 
-Use the tabs above the canvas.
+Open the **Parameters** section below the canvas. It is expanded by default, and each tab is named
+after a parameter file, such as `prod.bicepparam`.
 
 * **New parameter file** creates a file with its own copy of the values of the file you choose.
-  Set an optional environment label such as `prod`.
-* Select a tab, then change values on any card or link. The change applies to that file only.
+  Enter the file name (lowercase letters, numbers and hyphens) and an optional environment label
+  such as `prod`. **Rename** changes the file name; the old file is deleted and the new one written
+  when you save.
+* The table lists every parameter with its value in the selected file. Edit a value in place.
+  Choose **Compare all files** to see every file side by side and edit any cell; rows that differ
+  between files are highlighted.
+* Selecting a tab also decides which file's values the cards and links show when you select them,
+  so you can edit either way. The change applies to that file only.
 * The first file is the **primary** file: the canvas, validation and the AI assistant read its
   values. **Make primary** switches which file that is without changing any file's output.
 * Changing the shape of a value (adding an object property, switching to an expression) changes
@@ -65,9 +72,23 @@ template changes shape.
 
 ## Editing outside CloudBlueprint
 
-The canvas file records a hash of each generated parameter file. If one is edited elsewhere, the
-group warns you when it opens, and the review shows exactly what saving would replace. Adopting
-values edited in a repository back into the canvas is not supported yet.
+The canvas file records a hash of each generated parameter file. If one is edited in the
+repository, the group warns you when it opens, the file's tab is marked, and **Review and save**
+stays disabled until you choose for each such file:
+
+* **Use the repository values** reads the file and updates the canvas. Plain values (text, whole
+  numbers, true or false, null, lists and objects) are adopted. Anything the canvas cannot edit is
+  left alone and listed: expressions and function calls such as `toLower('X')`, string
+  interpolation, multi-line strings, decimals, parameters the template does not declare, values of
+  the wrong type, and secure parameters.
+* **Keep the canvas values** continues with the canvas version; the review shows what saving would
+  replace.
+
+Parameter files in the `parameters` folder that are not part of the design are offered as
+**Import**. An imported file starts from the primary file's values and takes the values it sets.
+
+Changes to the template itself (`main.bicep`) outside CloudBlueprint are handled as before: choose
+to keep the canvas design or start again from the current file.
 
 ## Limitations
 
@@ -77,4 +98,5 @@ values edited in a repository back into the canvas is not supported yet.
   compiles every file.
 * A link's subnet name is shared by links that use the same subnet, so the first link's parameter
   controls it.
-* Other `.bicepparam` files in the `parameters` folder are left untouched and are not managed.
+* Parameter files in the `parameters` folder that you do not import are left untouched. Their names must use lowercase letters, numbers and hyphens, up to 40 characters, and be under 256 KiB to be offered for import.
+* Values that use Bicep expressions in a parameter file cannot be edited on the canvas.

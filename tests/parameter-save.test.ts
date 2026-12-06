@@ -86,11 +86,13 @@ test('saving a group writes the template, every parameter file and the canvas, a
     const prod = opened.parameterFiles.find((file: { path: string }) => file.path === 'infra/parameters/prod.bicepparam')
     assert.equal(prod.content, generated.parameterFiles[1].content)
     assert.equal(prod.contentHash, sha256(generated.parameterFiles[1].content))
-    assert.deepEqual(opened.parameterFiles.find((file: { path: string }) => file.path === 'infra/parameters/extra.bicepparam'), { path: 'infra/parameters/extra.bicepparam', sha: sha('using \'../main.bicep\'\n') })
+    const extra = opened.parameterFiles.find((file: { path: string }) => file.path === 'infra/parameters/extra.bicepparam')
+    assert.deepEqual(extra, { path: 'infra/parameters/extra.bicepparam', sha: sha('using \'../main.bicep\'\n'), managed: false, content: 'using \'../main.bicep\'\n', contentHash: sha256('using \'../main.bicep\'\n') })
+    assert.equal(prod.managed, true)
 
     // Removing a file deletes it, but only when it was not changed on GitHub since it was opened.
     const without = deleteParameterSet(model, 'prod')
-    const shas = Object.fromEntries(opened.parameterFiles.filter((file: { content?: string }) => file.content !== undefined).map((file: { path: string; sha: string }) => [file.path, file.sha]))
+    const shas = Object.fromEntries(opened.parameterFiles.filter((file: { managed: boolean }) => file.managed).map((file: { path: string; sha: string }) => [file.path, file.sha]))
     assert.equal((await save(without, { bicepSha: sha(generated.content), canvasSha: opened.canvas.sha, parameterShas: { ...shas, 'infra/parameters/prod.bicepparam': '9'.repeat(40) } })).status, 409)
     assert.equal((await save(without, { bicepSha: sha(generated.content), canvasSha: opened.canvas.sha, parameterShas: shas })).status, 200)
     assert.deepEqual(committed.filter(entry => entry.deleted).map(entry => entry.path), ['infra/parameters/prod.bicepparam'])

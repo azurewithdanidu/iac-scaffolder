@@ -488,13 +488,19 @@ export function createGitHubHandlers(dependencies: {
             // An unreadable canvas file is reported by the editor.
           }
         }
-        const parameterFiles: Array<{ path: string; sha: string; content?: string; contentHash?: string }> = []
+        const parameterFiles: Array<{ path: string; sha: string; managed: boolean; content?: string; contentHash?: string }> = []
         for (const entry of tree.entries) {
-          if (entry.type !== 'blob' || !entry.path.startsWith(parameterDirectory) || !/^[a-z0-9][a-z0-9-]{0,39}\.bicepparam$/.test(entry.path.slice(parameterDirectory.length))) continue
-          if (!managedSets.has(entry.path)) { parameterFiles.push({ path: entry.path, sha: entry.sha }); continue }
+          if (entry.type !== 'blob' || (entry.mode !== '100644' && entry.mode !== '100755') || !entry.path.startsWith(parameterDirectory) ||
+              !/^[a-z0-9][a-z0-9-]{0,39}\.bicepparam$/.test(entry.path.slice(parameterDirectory.length))) continue
+          const managed = managedSets.has(entry.path)
+          // Files CloudBlueprint does not manage are read so they can be imported; very large or numerous ones are only listed.
+          if (!managed && (entry.size === undefined || entry.size > 256 * 1024 || parameterFiles.filter(file => !file.managed).length >= 20)) {
+            parameterFiles.push({ path: entry.path, sha: entry.sha, managed })
+            continue
+          }
           if (entry.size === undefined || entry.size > maxIacFileBytes) throw new GitHubApiError(413, 'Parameter files must be no larger than 1 MiB.')
           const text = await readText(entry)
-          parameterFiles.push({ path: entry.path, sha: entry.sha, content: text, contentHash: sha256(text) })
+          parameterFiles.push({ path: entry.path, sha: entry.sha, managed, content: text, contentHash: sha256(text) })
         }
         return NextResponse.json({
           path, sha: file.sha, content, contentHash: sha256(content), canvas, parameterFiles,

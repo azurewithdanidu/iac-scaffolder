@@ -11,15 +11,16 @@ import { generateBicep } from '@/lib/canvas/generate'
 import { importBicep } from '@/lib/canvas/import'
 import { createLink, dnsZoneModule, linkManagedParameters, linkOptions, ruleInfo, type LinkOption } from '@/lib/canvas/links'
 import { identifierSchema, parameterFilePath, serializeCanvas, type CanvasLink, type CanvasModel, type CanvasResource } from '@/lib/canvas/model'
+import { adoptParameterFile, importParameterFile } from '@/lib/canvas/adopt'
 import {
   addParameterSet, applySet, commitLink, commitResourceParameter, defaultOutputs, deleteParameterSet, hasParameters, makePrimary, removeLinkValues, removeResourceValues,
-  renameParameterSet, renameResourceValues, upgradeToParameters,
+  renameParameterSet, renameResourceValues, setParameterValue, upgradeToParameters,
 } from '@/lib/canvas/parameters'
 import { validateCanvas, type CanvasIssue } from '@/lib/canvas/validate'
 import { IacCanvas, customNodeId, type CanvasSelection } from '../iac-canvas'
 import { AssistantPanel } from './assistant-panel'
 import { LinkPanel } from './link-panel'
-import { ParameterTabs } from './parameter-tabs'
+import { ParametersPanel } from './parameters-panel'
 import { ResourcePalette } from './palette'
 import { ResourceForm } from './resource-form'
 import { schemaKey, useAvm } from './use-avm'
@@ -33,7 +34,7 @@ export interface GroupContext {
   bicepSha: string | null
   canvasSha: string | null
   repoContent: string
-  parameterFiles: Array<{ path: string; sha: string; content?: string; contentHash?: string }>
+  parameterFiles: Array<{ path: string; sha: string; managed?: boolean; content?: string; contentHash?: string }>
   openedSetIds: string[]
 }
 
@@ -85,6 +86,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState<SaveResult | null>(null)
   const [activeSetId, setActiveSetId] = useState(initial.model.parameterSets?.[0]?.id ?? '')
+  const [handledOutside, setHandledOutside] = useState<Set<string>>(new Set())
 
   const generated = useMemo(() => generateBicep(model), [model])
   const parametersOn = hasParameters(model)
@@ -99,6 +101,16 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     return files
   }, [generated, group.path, group.repoContent, group.openedSetIds, repoParameter])
   const filesChanged = reviewFiles.some(file => file.before !== file.after)
+  // Parameter files whose repository version differs from what CloudBlueprint last wrote, until the user chooses what to do.
+  const outsideChanges = useMemo(() => (model.parameterSets ?? []).flatMap(set => {
+    const file = group.parameterFiles.find(item => item.path === parameterFilePath(group.path, set.id))
+    const recorded = model.parameterHashes?.[set.id]
+    return file?.content !== undefined && file.contentHash && recorded && recorded !== file.contentHash && !handledOutside.has(set.id) ? [{ setId: set.id, fileName: `${set.id}.bicepparam` }] : []
+  }), [model.parameterSets, model.parameterHashes, group.parameterFiles, group.path, handledOutside])
+  const importable = useMemo(() => group.parameterFiles.flatMap(file => {
+    const stem = file.path.slice(file.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, '')
+    return file.managed === false && file.content !== undefined && !(model.parameterSets ?? []).some(set => set.id === stem) ? [{ path: file.path, fileName: `${stem}.bicepparam` }] : []
+  }), [group.parameterFiles, model.parameterSets])
   const preview = useMemo<CanvasPreview | null>(() => proposed ? previewChanges(model, proposed) : null, [model, proposed])
   const issues = useMemo(() => validateCanvas(model, schemas), [model, schemas])
   const errors = issues.filter(issue => issue.level === 'error')
@@ -246,11 +258,29 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     setNotice('Parameters are on. Each value now lives in a parameter file, and the template declares parameters, variables and outputs. Review the changes before saving.')
   }
 
-  const addSet = (input: { name: string; environment: string; fromId: string }) => {
-    const result = addParameterSet(model, input)
+  const repoFile = (path: string) => group.parameterFiles.find(file => file.path === path)
+  const summary = (name: string, result: { changed: string[]; ignored: Array<{ name: string; reason: string }> }) =>
+    `${result.changed.length ? `Took ${result.changed.length} value${result.changed.length === 1 ? '' : 's'} from ${name}.` : `${name} has no new values.`}${result.ignored.length ? ` Left alone: ${result.ignored.slice(0, 4).map(item => `${item.name} ${item.reason}`).join('; ')}${result.ignored.length > 4 ? `; and ${result.ignored.length - 4} more` : ''}.` : ''}`
+
+  function adopt(setId: string) {
+    const file = repoFile(parameterFilePath(group.path, setId))
+    if (!file?.content) return
+    const result = adoptParameterFile(model, setId, file.content, generated.parameters)
+    change(() => result.model)
+    setHandledOutside(current => new Set(current).add(setId))
+    setNotice(summary(`${setId}.bicepparam`, result))
+  }
+
+  function importFile(path: string) {
+    const file = repoFile(path)
+    if (!file?.content) return
+    const stem = path.slice(path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, '')
+    const reserved = group.parameterFiles.map(item => item.path.slice(item.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, '')).filter(name => name !== stem)
+    const result = importParameterFile(model, { name: stem, text: file.content, declared: generated.parameters, reserved })
     change(() => result.model)
     setActiveSetId(result.id)
-    setNotice(`Created parameters/${result.id}.bicepparam with a copy of ${model.parameterSets?.find(set => set.id === input.fromId)?.name ?? 'the primary file'}’s values. Change anything that differs for this environment.`)
+    setHandledOutside(current => new Set(current).add(result.id))
+    setNotice(summary(`${stem}.bicepparam`, result))
   }
 
   async function save() {
@@ -315,7 +345,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           <Button type="button" variant="outline" disabled={busy || check?.status === 'running'} onClick={runCheck}>
             {check?.status === 'running' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />} Check Bicep
           </Button>
-          <Button type="button" disabled={busy || !hasChanges || errors.length > 0 || !driftAccepted} onClick={openReview}><GitPullRequest className="mr-2 h-4 w-4" /> Review and save</Button>
+          <Button type="button" disabled={busy || !hasChanges || errors.length > 0 || !driftAccepted || outsideChanges.length > 0} onClick={openReview}><GitPullRequest className="mr-2 h-4 w-4" /> Review and save</Button>
         </div>
       </div>
 
@@ -372,14 +402,6 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           <Button type="button" size="sm" onClick={upgrade} disabled={busy}>Upgrade to parameters</Button>
         </div>
       )}
-      {parametersOn && activeSet && (
-        <ParameterTabs model={model} groupPath={group.path} activeId={activeSet.id} disabled={busy} problems={problemSets}
-          onSelect={setActiveSetId} onAdd={addSet}
-          onRename={(id, input) => change(current => renameParameterSet(current, id, input))}
-          onMakePrimary={id => { change(current => makePrimary(current, id)); setActiveSetId(id); setNotice('That file is now the primary one. The canvas, checks and assistant use its values; every file keeps its own values.') }}
-          onDelete={id => { const result = deleteParameterSet(model, id); change(() => result); setActiveSetId(result.parameterSets?.[0]?.id ?? ''); setNotice('Parameter file removed. It is deleted from the repository when you save.') }} />
-      )}
-
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px]">
         <IacCanvas model={preview?.model ?? model} selection={preview ? null : selection} issueCounts={preview ? new Map() : issueCounts} disabled={busy || !!preview} marks={preview ?? undefined}
           onSelect={next => { setSelection(next); if (next) { setPalette(false); setAssistant(false); setReviewing(false) } }}
@@ -482,6 +504,31 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           )}
         </fieldset>
       </div>
+
+      {parametersOn && activeSet && (
+        <ParametersPanel model={model} groupPath={group.path} declared={generated.parameters} activeId={activeSet.id} disabled={busy} problems={problemSets}
+          outside={outsideChanges} importable={importable}
+          onSelect={setActiveSetId}
+          onAdd={input => {
+            const reserved = group.parameterFiles.map(file => file.path.slice(file.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, ''))
+            const result = addParameterSet(model, { ...input, reserved })
+            change(() => result.model)
+            setActiveSetId(result.id)
+            setNotice(`Created ${result.id}.bicepparam with a copy of ${input.fromId}.bicepparam’s values. Change anything that differs for this environment.`)
+          }}
+          onRename={(id, input) => {
+            const reserved = group.parameterFiles.map(file => file.path.slice(file.path.lastIndexOf('/') + 1).replace(/\.bicepparam$/, ''))
+            const result = renameParameterSet(model, id, { ...input, reserved })
+            change(() => result.model)
+            setActiveSetId(result.id)
+          }}
+          onMakePrimary={id => { change(current => makePrimary(current, id)); setActiveSetId(id); setNotice(`${id}.bicepparam is now the primary file. The canvas, checks and assistant use its values; every file keeps its own values.`) }}
+          onDelete={id => { const result = deleteParameterSet(model, id); change(() => result); setActiveSetId(result.parameterSets?.[0]?.id ?? ''); setNotice(`${id}.bicepparam removed. It is deleted from the repository when you save.`) }}
+          onEdit={(setId, key, value) => change(current => setParameterValue(current, setId, key, value))}
+          onAdopt={adopt}
+          onKeep={setId => setHandledOutside(current => new Set(current).add(setId))}
+          onImport={importFile} />
+      )}
 
       {reviewing && (
         <section aria-labelledby="review-heading" className="mt-4 space-y-4 rounded-xl border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900 dark:bg-slate-950">
