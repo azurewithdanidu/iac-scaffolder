@@ -62,6 +62,8 @@ export const leafSignature = (leaves: Leaf[]) => leaves.map(item => `${item.path
 
 export const resourceKey = (resourceId: string, parameter: string, path: string[] = []) => [resourceId, parameter, ...path].join('.')
 export const resourceSymbol = (resourceId: string, parameter: string, path: string[] = []) => resourceId + [parameter, ...path].map(pascal).join('')
+export const groupKey = (groupId: string) => `rg:${groupId}`
+export const groupSymbol = (groupId: string) => `${groupId}Name`
 export const linkPrefix = (linkId: string) => `link:${linkId}.`
 const camelId = (id: string) => {
   const joined = id.split(/[^A-Za-z0-9]+/).filter(Boolean).map((word, index) => index ? pascal(word) : word.charAt(0).toLowerCase() + word.slice(1)).join('')
@@ -128,6 +130,7 @@ export function baseValues(model: CanvasModel): Map<string, { value: JsonValue; 
     }
   }
   for (const link of model.links) for (const leaf of linkLeaves(link)) values.set(linkKey(link.id, leaf.field), { value: leaf.value, type: 'string' })
+  if (model.scope === 'subscription') for (const group of model.resourceGroups ?? []) values.set(groupKey(group.id), { value: group.name, type: 'string' })
   return values
 }
 
@@ -144,6 +147,10 @@ export function applySet(model: CanvasModel, setId: string | undefined, declared
 function applyExplicit(model: CanvasModel, overrides: Record<string, JsonValue>): CanvasModel {
   return {
     ...model,
+    ...(model.resourceGroups ? { resourceGroups: model.resourceGroups.map(group => {
+      const override = overrides[groupKey(group.id)]
+      return typeof override === 'string' ? { ...group, name: override } : group
+    }) } : {}),
     resources: model.resources.map(resource => ({
       ...resource,
       params: Object.fromEntries(Object.entries(resource.params).map(([name, parameter]): [string, ParameterValue] => [
@@ -300,6 +307,7 @@ export function renameParameterSet(model: CanvasModel, setId: string, input: { n
 }
 
 const keyParts = (key: string) => {
+  if (key.startsWith('rg:')) return { group: key.slice(3) }
   if (key.startsWith('link:')) {
     const dot = key.indexOf('.')
     return { link: { id: key.slice(5, dot), field: key.slice(dot + 1) } }
@@ -316,6 +324,10 @@ function setAtPath(value: JsonValue, path: string[], leaf: JsonValue): JsonValue
 
 function setLeafInDesign(model: CanvasModel, item: DeclaredParameter, value: JsonValue): CanvasModel {
   const parts = keyParts(item.key)
+  if (parts.group !== undefined) {
+    if (typeof value !== 'string') return model
+    return { ...model, resourceGroups: (model.resourceGroups ?? []).map(group => group.id === parts.group ? { ...group, name: value } : group) }
+  }
   if (parts.link) {
     const { id, field } = parts.link
     if (typeof value !== 'string') return model
