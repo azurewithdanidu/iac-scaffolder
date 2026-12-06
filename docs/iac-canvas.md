@@ -57,7 +57,7 @@ with the canvas file.
 
 ## Parameters, variables and outputs
 
-New groups generate a reusable template. `main.bicep` declares a `param` for every value you set,
+New groups generate a reusable template. `main.bicep` declares a `param` for every parameter of each module (with the module default),
 `var`s for values built from links (such as subnet IDs and combined lists), and `output`s you
 choose. The values live in **parameter files** (`parameters/<name>.bicepparam`), one per
 environment, so the same template can be deployed many times. Use the **Parameters** section below the

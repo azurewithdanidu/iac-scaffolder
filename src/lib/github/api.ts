@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { ModuleSchema } from '../avm/schema'
 import { generateBicep } from '../canvas/generate'
 import { canvasPath, canvasSchema, parameterFileDirectory, parameterFilePath, serializeCanvas } from '../canvas/model'
 import { GitHubApiError, GitHubClient } from './client'
@@ -94,6 +95,8 @@ export function createGitHubHandlers(dependencies: {
   client: (token: string) => GitHubClient
   // Present when the GitHub App's ID and private key are configured; project members then act through installation tokens.
   installationClient?: (installationId: number, repositoryName: string) => Promise<GitHubClient | null>
+  // Module parameter details, so every parameter of a module is declared when a group is saved.
+  schema?: (module: string, version: string) => Promise<ModuleSchema>
 }) {
   function fail(error: unknown) {
     if (error instanceof GitHubApiError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status })
@@ -342,7 +345,13 @@ export function createGitHubHandlers(dependencies: {
           }
           const design = canvasSchema.safeParse(parsed.data.canvas)
           if (!design.success) return NextResponse.json({ error: 'The canvas design is not valid. Reload the group and try again.' }, { status: 400 })
-          const generated = generateBicep(design.data)
+          const schemas = new Map<string, ModuleSchema>()
+          if (dependencies.schema && design.data.parameterSets?.length) {
+            await Promise.all(design.data.resources.map(async resource => {
+              try { schemas.set(`${resource.module}@${resource.version}`, await (dependencies.schema as NonNullable<typeof dependencies.schema>)(resource.module, resource.version)) } catch { /* reported by the strict generator */ }
+            }))
+          }
+          const generated = generateBicep(design.data, dependencies.schema ? { schemaFor: resource => schemas.get(`${resource.module}@${resource.version}`), strict: true } : {})
           if (generated.issues.length) {
             return NextResponse.json({ error: `Fix the canvas before saving: ${generated.issues[0].message}`, issues: generated.issues }, { status: 422 })
           }

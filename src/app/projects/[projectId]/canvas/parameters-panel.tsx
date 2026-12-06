@@ -5,7 +5,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, FileDown, FilePlus2, Pencil, 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { parameterFilePath, type CanvasModel, type JsonValue } from '@/lib/canvas/model'
-import { applySet, baseValues, matchesLeaf, secureEnvironmentName, type DeclaredParameter } from '@/lib/canvas/parameters'
+import { matchesLeaf, secureEnvironmentName, sourceIn, valueIn, type DeclaredParameter, type ValueSource } from '@/lib/canvas/parameters'
 
 export interface OutsideChange { setId: string; fileName: string }
 export interface ImportableFile { path: string; fileName: string }
@@ -19,12 +19,14 @@ interface Props {
   problems: Set<string>
   outside: OutsideChange[]
   importable: ImportableFile[]
+  // Resources that declare only the parameters they set, because Bicep allows 256 parameters per template.
+  compactResources: string[]
   onSelect: (id: string) => void
   onAdd: (input: { name: string; environment: string; fromId: string }) => void
   onRename: (id: string, input: { name: string; environment: string }) => void
   onMakePrimary: (id: string) => void
   onDelete: (id: string) => void
-  onEdit: (setId: string, key: string, value: JsonValue) => void
+  onEdit: (setId: string, item: DeclaredParameter, value: JsonValue) => void
   onAdopt: (setId: string) => void
   onKeep: (setId: string) => void
   onImport: (path: string) => void
@@ -33,16 +35,17 @@ interface Props {
 const fileName = (setId: string) => `${setId}.bicepparam`
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
 
-function JsonCell({ label, value, type, disabled, onCommit }: { label: string; value: JsonValue; type: 'array' | 'object'; disabled?: boolean; onCommit: (value: JsonValue) => void }) {
-  const [text, setText] = useState(() => JSON.stringify(value, null, 2))
+function JsonCell({ label, value, type, disabled, onCommit }: { label: string; value: JsonValue | undefined; type: 'array' | 'object'; disabled?: boolean; onCommit: (value: JsonValue) => void }) {
+  const current = value === undefined ? '' : JSON.stringify(value, null, 2)
+  const [text, setText] = useState(current)
   const [error, setError] = useState('')
-  const current = JSON.stringify(value, null, 2)
   useEffect(() => { setText(current); setError('') }, [current])
   return (
     <div>
-      <textarea aria-label={label} disabled={disabled} spellCheck={false} rows={Math.min(8, Math.max(2, text.split('\n').length))} value={text}
+      <textarea aria-label={label} disabled={disabled} spellCheck={false} rows={Math.min(8, Math.max(2, text.split('\n').length))} value={text} placeholder={type === 'array' ? '[]' : '{}'}
         onChange={event => setText(event.target.value)}
         onBlur={() => {
+          if (!text.trim() && value === undefined) return
           try {
             const parsed = JSON.parse(text) as JsonValue
             if (!matchesLeaf(parsed, type)) throw new Error()
@@ -58,35 +61,44 @@ function JsonCell({ label, value, type, disabled, onCommit }: { label: string; v
   )
 }
 
-function IntCell({ label, value, disabled, onCommit }: { label: string; value: number; disabled?: boolean; onCommit: (value: number) => void }) {
-  const [text, setText] = useState(String(value))
-  useEffect(() => { setText(current => (Number(current) === value ? current : String(value))) }, [value])
+function IntCell({ label, value, disabled, onCommit }: { label: string; value: number | undefined; disabled?: boolean; onCommit: (value: number) => void }) {
+  const [text, setText] = useState(value === undefined ? '' : String(value))
+  useEffect(() => { setText(current => (current !== '' && Number(current) === value ? current : value === undefined ? '' : String(value))) }, [value])
   return (
     <Input aria-label={label} type="number" disabled={disabled} value={text} className="h-8 text-xs"
       onChange={event => { setText(event.target.value); const number = Number(event.target.value); if (event.target.value !== '' && Number.isSafeInteger(number)) onCommit(number) }} />
   )
 }
 
-function ValueCell({ declaration, value, label, disabled, onCommit }: { declaration: DeclaredParameter; value: JsonValue | undefined; label: string; disabled?: boolean; onCommit: (value: JsonValue) => void }) {
+const sourceText: Record<ValueSource, string> = { override: 'set in this file', set: '', default: 'template default', optional: 'optional, not set', missing: 'required, not set' }
+
+function ValueCell({ declaration, value, source, label, disabled, onCommit }: { declaration: DeclaredParameter; value: JsonValue | undefined; source: ValueSource; label: string; disabled?: boolean; onCommit: (value: JsonValue) => void }) {
   if (declaration.secure) {
     return <span className="text-xs text-purple-800 dark:text-purple-300">Supplied at deploy time from <span className="font-mono">{secureEnvironmentName(declaration.symbol)}</span></span>
   }
-  if (value === undefined) return <span className="text-xs text-slate-500">Not set</span>
+  const placeholder = declaration.defaultExpression ? `Default: ${declaration.defaultExpression}` : declaration.nullable ? 'Not set' : ''
+  let control: React.ReactNode
   if (declaration.type === 'bool') {
-    return (
-      <select aria-label={label} disabled={disabled} value={String(value)} onChange={event => onCommit(event.target.value === 'true')}
+    control = (
+      <select aria-label={label} disabled={disabled} value={value === undefined ? '' : String(value)} onChange={event => event.target.value && onCommit(event.target.value === 'true')}
         className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-slate-950">
+        {value === undefined && <option value="">Not set</option>}
         <option value="true">true</option>
         <option value="false">false</option>
       </select>
     )
-  }
-  if (declaration.type === 'int') return <IntCell label={label} value={Number(value)} disabled={disabled} onCommit={onCommit} />
-  if (declaration.type === 'array' || declaration.type === 'object') return <JsonCell label={label} value={value} type={declaration.type} disabled={disabled} onCommit={onCommit} />
-  return <Input aria-label={label} disabled={disabled} value={String(value)} className="h-8 text-xs" onChange={event => onCommit(event.target.value)} />
+  } else if (declaration.type === 'int') control = <IntCell label={label} value={value === undefined ? undefined : Number(value)} disabled={disabled} onCommit={onCommit} />
+  else if (declaration.type === 'array' || declaration.type === 'object') control = <JsonCell label={label} value={value} type={declaration.type} disabled={disabled} onCommit={onCommit} />
+  else control = <Input aria-label={label} disabled={disabled} value={value === undefined ? '' : String(value)} placeholder={placeholder} className="h-8 text-xs" onChange={event => onCommit(event.target.value)} />
+  return (
+    <div>
+      {control}
+      {sourceText[source] && <p className={`mt-0.5 text-[11px] ${source === 'missing' ? 'font-medium text-red-700 dark:text-red-400' : 'text-slate-500'}`}>{sourceText[source]}</p>}
+    </div>
+  )
 }
 
-export function ParametersPanel({ model, groupPath, declared, activeId, disabled, problems, outside, importable, onSelect, onAdd, onRename, onMakePrimary, onDelete, onEdit, onAdopt, onKeep, onImport }: Props) {
+export function ParametersPanel({ model, groupPath, declared, activeId, disabled, problems, outside, importable, compactResources, onSelect, onAdd, onRename, onMakePrimary, onDelete, onEdit, onAdopt, onKeep, onImport }: Props) {
   const sets = useMemo(() => model.parameterSets ?? [], [model.parameterSets])
   const active = sets.find(set => set.id === activeId) ?? sets[0]
   const [open, setOpen] = useState(true)
@@ -97,12 +109,17 @@ export function ParametersPanel({ model, groupPath, declared, activeId, disabled
   const [environment, setEnvironment] = useState('')
   const [fromId, setFromId] = useState(activeId)
   const tabs = useRef<Array<HTMLButtonElement | null>>([])
-  const values = useMemo(() => new Map(sets.map(set => [set.id, baseValues(applySet(model, set.id))])), [model, sets])
+  const [onlySet, setOnlySet] = useState(false)
   if (!active) return null
   const primary = sets[0].id === active.id
   const shown = compare ? sets : [active]
   const needle = filter.trim().toLowerCase()
-  const rows = declared.filter(item => !needle || `${item.symbol} ${item.owner}`.toLowerCase().includes(needle))
+  const rows = declared.filter(item => {
+    if (needle && !`${item.symbol} ${item.owner}`.toLowerCase().includes(needle)) return false
+    if (!onlySet) return true
+    // Hide values that simply use the template default.
+    return shown.some(set => { const source = sourceIn(model, item, set.id); return source === 'set' || source === 'override' || source === 'missing' })
+  })
   const owners = Array.from(new Set(rows.map(item => item.owner)))
   const activeOutside = outside.find(item => item.setId === active.id)
 
@@ -236,7 +253,15 @@ export function ParametersPanel({ model, groupPath, declared, activeId, disabled
               </div>
             </div>
 
-            <Input aria-label="Filter parameters" placeholder="Filter parameters" value={filter} onChange={event => setFilter(event.target.value)} className="mt-3 max-w-sm" />
+            <div className="mt-3 flex flex-wrap items-center gap-4">
+              <Input aria-label="Filter parameters" placeholder="Filter parameters" value={filter} onChange={event => setFilter(event.target.value)} className="max-w-sm" />
+              <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={onlySet} onChange={event => setOnlySet(event.target.checked)} className="rounded" /> Only values that are set or required</label>
+            </div>
+            {compactResources.length > 0 && (
+              <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+                Bicep allows at most 256 parameters in one template, so <span className="font-mono">{compactResources.join(', ')}</span> only declare{compactResources.length === 1 ? 's' : ''} the parameters {compactResources.length === 1 ? 'it sets' : 'they set'}. Set a value on its card to make another parameter available here, or split the design into more groups.
+              </p>
+            )}
 
             {declared.length === 0 ? (
               <p className="mt-3 rounded-lg border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700">Add a resource and set a value to see its parameters here.</p>
@@ -254,7 +279,7 @@ export function ParametersPanel({ model, groupPath, declared, activeId, disabled
                   </thead>
                   <tbody>
                     {owners.map(owner => (
-                      <OwnerRows key={owner} owner={owner} items={rows.filter(item => item.owner === owner)} shown={shown} values={values} compare={compare} disabled={disabled} onEdit={onEdit} />
+                      <OwnerRows key={owner} owner={owner} items={rows.filter(item => item.owner === owner)} shown={shown} model={model} compare={compare} disabled={disabled} onEdit={onEdit} />
                     ))}
                   </tbody>
                 </table>
@@ -268,30 +293,30 @@ export function ParametersPanel({ model, groupPath, declared, activeId, disabled
   )
 }
 
-function OwnerRows({ owner, items, shown, values, compare, disabled, onEdit }: {
+function OwnerRows({ owner, items, shown, model, compare, disabled, onEdit }: {
   owner: string
   items: DeclaredParameter[]
   shown: Array<{ id: string }>
-  values: Map<string, Map<string, { value: JsonValue }>>
+  model: CanvasModel
   compare: boolean
   disabled?: boolean
-  onEdit: (setId: string, key: string, value: JsonValue) => void
+  onEdit: (setId: string, item: DeclaredParameter, value: JsonValue) => void
 }) {
   return (
     <>
-      <tr className="bg-slate-50 dark:bg-slate-950"><th scope="rowgroup" colSpan={shown.length + 1} className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">{owner.startsWith('link:') ? owner : owner}</th></tr>
+      <tr className="bg-slate-50 dark:bg-slate-950"><th scope="rowgroup" colSpan={shown.length + 1} className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">{owner}</th></tr>
       {items.map(item => {
-        const cells = shown.map(set => values.get(set.id)?.get(item.key)?.value)
+        const cells = shown.map(set => valueIn(model, item, set.id))
         const differs = compare && cells.some(cell => !same(cell, cells[0]))
         return (
           <tr key={item.key} className={`border-t border-slate-200 align-top dark:border-slate-700 ${differs ? 'bg-amber-50/60 dark:bg-amber-950/30' : ''}`}>
             <th scope="row" className="px-3 py-2 text-left font-normal">
-              <span className="block font-mono text-xs font-semibold">{item.symbol}</span>
-              <span className="text-[11px] text-slate-500">{item.type}{differs ? ' · differs between files' : ''}</span>
+              <span className="block break-all font-mono text-xs font-semibold">{item.symbol}</span>
+              <span className="text-[11px] text-slate-500">{item.type}{item.nullable ? '?' : ''}{differs ? ' · differs between files' : ''}</span>
             </th>
             {shown.map((set, index) => (
               <td key={set.id} className="px-3 py-2">
-                <ValueCell declaration={item} value={cells[index]} label={`${item.symbol} in ${set.id}.bicepparam`} disabled={disabled} onCommit={value => onEdit(set.id, item.key, value)} />
+                <ValueCell declaration={item} value={cells[index]} source={sourceIn(model, item, set.id)} label={`${item.symbol} in ${set.id}.bicepparam`} disabled={disabled} onCommit={value => onEdit(set.id, item, value)} />
               </td>
             ))}
           </tr>

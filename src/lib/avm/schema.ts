@@ -10,6 +10,8 @@ export interface ModuleParameter {
   allowedValues?: Array<string | number | boolean>
   hasDefault: boolean
   defaultValue?: unknown
+  // The module accepts null, so the parameter needs no value.
+  nullable?: boolean
 }
 
 export interface ModuleOutput {
@@ -85,6 +87,7 @@ export function parseModuleSchema(module: string, version: string, template: Arm
       requirement: label ?? (!hasDefault && !nullable ? 'required' : 'optional'),
       description: description.replace(/^\s*(Required|Conditional|Optional)\.\s*/i, ''),
       hasDefault,
+      ...(nullable ? { nullable: true } : {}),
     }
     if (Array.isArray(allowed) && allowed.every(item => ['string', 'number', 'boolean'].includes(typeof item))) {
       parameter.allowedValues = allowed as Array<string | number | boolean>

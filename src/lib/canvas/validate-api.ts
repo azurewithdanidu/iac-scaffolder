@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { ModuleSchema } from '../avm/schema'
 import { validateBicep, type BicepValidation } from '../bicep-validate'
 import { generateBicep, type GeneratedBicep } from './generate'
 import { canvasSchema } from './model'
@@ -10,6 +11,7 @@ export function createValidateHandler(dependencies: {
   identity: () => Promise<{ id: string } | null>
   origin: () => string | undefined
   validate?: (generated: GeneratedBicep) => Promise<BicepValidation>
+  schema?: (module: string, version: string) => Promise<ModuleSchema>
 }) {
   return async function POST(request: Request) {
     if (!await dependencies.identity()) return NextResponse.json({ error: 'Please sign in first.' }, { status: 401 })
@@ -25,7 +27,13 @@ export function createValidateHandler(dependencies: {
       return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
     }
     if (!parsed.success) return NextResponse.json({ error: 'The canvas design is not valid.' }, { status: 400 })
-    const generated = generateBicep(parsed.data.canvas)
+    const schemas = new Map<string, ModuleSchema>()
+    if (dependencies.schema) {
+      await Promise.all(parsed.data.canvas.resources.map(async resource => {
+        try { schemas.set(`${resource.module}@${resource.version}`, await (dependencies.schema as NonNullable<typeof dependencies.schema>)(resource.module, resource.version)) } catch { /* reported as a generation issue */ }
+      }))
+    }
+    const generated = generateBicep(parsed.data.canvas, dependencies.schema ? { schemaFor: resource => schemas.get(`${resource.module}@${resource.version}`), strict: true } : {})
     if (generated.issues.length) {
       return NextResponse.json({ status: 'failed', diagnostics: generated.issues.map(issue => ({ level: 'error', code: 'canvas', message: issue.message, line: 0, target: issue.target })) })
     }

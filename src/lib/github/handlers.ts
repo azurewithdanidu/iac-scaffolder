@@ -1,4 +1,5 @@
 import { getCurrentIdentity } from '../auth'
+import { getAvmCatalog } from '../avm/catalog'
 import { createGitHubHandlers } from './api'
 import { createInstallationTokens } from './app-auth'
 import { GitHubClient } from './client'
@@ -8,6 +9,7 @@ import { getGitHubStore } from './store'
 let installationTokens: ReturnType<typeof createInstallationTokens> | undefined
 
 export const githubHandlers = createGitHubHandlers({
+  schema: (module, version) => getAvmCatalog().schema(module, version),
   identity: getCurrentIdentity,
   config: getGitHubConfig,
   store: getGitHubStore,

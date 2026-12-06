@@ -1,6 +1,6 @@
 import { parseBicepParam } from './bicepparam'
 import type { CanvasModel, JsonValue } from './model'
-import { addParameterSet, applySet, baseValues, matchesLeaf, setParameterValue, type DeclaredParameter } from './parameters'
+import { addParameterSet, matchesLeaf, setParameterValue, valueIn, type DeclaredParameter } from './parameters'
 
 export interface AdoptResult {
   model: CanvasModel
@@ -13,7 +13,6 @@ export interface AdoptResult {
 // Pulls the values of a .bicepparam file that was edited outside CloudBlueprint into one parameter file of the design.
 export function adoptParameterFile(model: CanvasModel, setId: string, text: string, declared: DeclaredParameter[]): AdoptResult {
   const parsed = parseBicepParam(text)
-  const current = baseValues(applySet(model, setId))
   const bySymbol = new Map(declared.map(item => [item.symbol, item]))
   const changed: string[] = []
   const secure = new Set(declared.filter(item => item.secure).map(item => item.symbol))
@@ -24,8 +23,8 @@ export function adoptParameterFile(model: CanvasModel, setId: string, text: stri
     if (!parameter) { ignored.push({ name, reason: 'is not a parameter of this template' }); continue }
     if (parameter.secure) { ignored.push({ name, reason: 'is secure; its value is supplied when you deploy' }); continue }
     if (!matchesLeaf(value, parameter.type)) { ignored.push({ name, reason: `must be a ${parameter.type === 'int' ? 'whole number' : parameter.type === 'bool' ? 'true or false value' : parameter.type}` }); continue }
-    if (JSON.stringify(current.get(parameter.key)?.value) === JSON.stringify(value)) continue
-    next = setParameterValue(next, setId, parameter.key, value)
+    if (JSON.stringify(valueIn(model, parameter, setId)) === JSON.stringify(value)) continue
+    next = setParameterValue(next, setId, parameter, value)
     changed.push(name)
   }
   return { model: next, changed, ignored }
