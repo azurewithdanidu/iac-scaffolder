@@ -76,6 +76,7 @@ export function createProjectItemHandlers(dependencies: {
   store: () => {
     update(userId: string, projectId: string, input: { name: string; description: string }): Project | undefined
     delete(userId: string, projectId: string): boolean
+    isLandingZone?(projectId: string): boolean
   }
   origin: () => string | undefined
 }) {
@@ -111,6 +112,8 @@ export function createProjectItemHandlers(dependencies: {
       try {
         const auth = await authorize(request, projectId)
         if (auth.response) return auth.response
+        // The landing zone project goes away with its repository link, which an organization owner removes on the organization page.
+        if (dependencies.store().isLandingZone?.(projectId)) return NextResponse.json({ error: 'The landing zone is removed by unlinking its repository on the organization page.' }, { status: 409 })
         if (!dependencies.store().delete(auth.user.id, projectId)) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
         return NextResponse.json({ deleted: true }, { headers: { 'Cache-Control': 'no-store' } })
       } catch (error) {

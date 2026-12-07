@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { AlertTriangle, ExternalLink, GitPullRequest, Lock, RefreshCw, Undo2 } from 'lucide-react'
+import { AlertTriangle, ExternalLink, GitPullRequest, Lock, RefreshCw, Sparkles, Undo2 } from 'lucide-react'
 import { AppShell } from '@/components/app-shell'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,6 +10,7 @@ import type { JsonValue } from '@/lib/canvas/model'
 import type { LandingZoneProject } from '@/lib/project-store'
 import type { TemplateComponent, TemplateParameter } from '@/lib/landing-zone/template'
 import { PullRequests } from '@/app/projects/[projectId]/pull-requests'
+import { LandingZoneAssistant, type ProposedChange } from './landing-zone-assistant'
 import { LandingZoneCanvas } from './landing-zone-canvas'
 
 interface ParameterRow { name: string; value: JsonValue; editable: boolean; reason?: string; declared: TemplateParameter | null }
@@ -96,6 +97,7 @@ export function LandingZoneWorkspace({ project }: { project: LandingZoneProject 
   const [refreshKey, setRefreshKey] = useState(0)
   // Bumped on every revert so the value editors start again from the original value.
   const [resetKey, setResetKey] = useState(0)
+  const [assistantOpen, setAssistantOpen] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -129,13 +131,24 @@ export function LandingZoneWorkspace({ project }: { project: LandingZoneProject 
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
 
-  function setValue(path: string, row: ParameterRow, value: JsonValue) {
-    setEdits(current => {
-      const forFile = { ...(current[path] ?? {}) }
-      if (JSON.stringify(value) === JSON.stringify(row.value)) delete forFile[row.name]
-      else forFile[row.name] = value
-      return { ...current, [path]: forFile }
-    })
+  // A value equal to the one in the repository is not a change.
+  const withValue = (current: Edits, path: string, row: ParameterRow, value: JsonValue): Edits => {
+    const forFile = { ...(current[path] ?? {}) }
+    if (JSON.stringify(value) === JSON.stringify(row.value)) delete forFile[row.name]
+    else forFile[row.name] = value
+    return { ...current, [path]: forFile }
+  }
+  const setValue = (path: string, row: ParameterRow, value: JsonValue) => setEdits(current => withValue(current, path, row, value))
+
+  // Values proposed by the assistant join the person's own changes, where they can be edited or reverted like any other.
+  function stage(changes: ProposedChange[]) {
+    if (!data) return
+    setEdits(current => changes.reduce((edits, change) => {
+      const row = data.files.find(item => item.path === change.path)?.params.find(item => item.name === change.name)
+      return row?.editable ? withValue(edits, change.path, row, change.value) : edits
+    }, current))
+    setResetKey(value => value + 1)
+    if (changes[0]) setSelected(changes[0].path)
   }
   function revert(path: string, name: string) {
     setResetKey(value => value + 1)
@@ -216,8 +229,10 @@ export function LandingZoneWorkspace({ project }: { project: LandingZoneProject 
             <section aria-labelledby="lz-parameters" className="mt-8">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 id="lz-parameters" className="text-lg font-semibold">Parameter files</h2>
+                <Button type="button" size="sm" variant="outline" aria-expanded={assistantOpen} onClick={() => setAssistantOpen(open => !open)}><Sparkles className="mr-2 h-4 w-4" /> Ask AI</Button>
                 {templateFilter && <Button type="button" size="sm" variant="outline" onClick={() => setTemplateFilter(null)}>Showing {templateFilter} · show all</Button>}
               </div>
+              {assistantOpen && <LandingZoneAssistant projectId={project.id} selectedPath={selected} staged={edits} onApply={stage} onClose={() => setAssistantOpen(false)} />}
               {files.length === 0 ? <p className="mt-3 rounded-xl border border-dashed border-slate-300 p-6 text-sm text-slate-500 dark:border-slate-700">No parameter files (.bicepparam) were found{templateFilter ? ' for this template' : ''}.</p> : (
                 <div className="mt-3 grid gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
                   <ul aria-label="Parameter files" className="max-h-[32rem] space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900">

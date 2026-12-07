@@ -100,6 +100,9 @@ export function createGitHubHandlers(dependencies: {
     return NextResponse.json({ error: 'Unable to access GitHub. Please try again or contact your administrator.' }, { status: 502 })
   }
 
+  // The landing zone project's repository is the organization's landing zone repository: owners change it on the organization page.
+  const landingZoneManaged = () => NextResponse.json({ error: 'The landing zone repository is managed by an organization owner on the organization page.', code: 'landing-zone-managed' }, { status: 409 })
+
   async function authorize() {
     const user = await dependencies.identity()
     if (!user) return { response: NextResponse.json({ error: 'Please sign in first.' }, { status: 401 }) }
@@ -223,6 +226,7 @@ export function createGitHubHandlers(dependencies: {
         const role = store.projectRole(auth.user.id, projectId)
         if (!role) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
         if (role !== 'admin') return NextResponse.json({ error: 'Only project admins can manage the repository.', code: 'admin-required' }, { status: 403 })
+        if (store.isLandingZoneProject(projectId)) return landingZoneManaged()
         const bound = store.organizationInstallation(projectId)
         if (bound !== null && bound !== installationId) {
           return NextResponse.json({ error: 'This organization already uses a different GitHub installation. Choose a repository from that installation.', code: 'installation-mismatch' }, { status: 409 })
@@ -251,6 +255,7 @@ export function createGitHubHandlers(dependencies: {
         const createRole = dependencies.store().projectRole(auth.user.id, parsed.data.projectId)
         if (!createRole) return NextResponse.json({ error: 'Project not found.' }, { status: 404 })
         if (createRole !== 'admin') return NextResponse.json({ error: 'Only project admins can manage the repository.', code: 'admin-required' }, { status: 403 })
+        if (dependencies.store().isLandingZoneProject(parsed.data.projectId)) return landingZoneManaged()
         const { client, githubUser } = await verifiedConnection(auth.user.id, auth.config)
         const repository = await client.createPersonalRepository(parsed.data.name, githubUser.login)
         return NextResponse.json({ repository }, { status: 201, headers: { 'Cache-Control': 'no-store' } })

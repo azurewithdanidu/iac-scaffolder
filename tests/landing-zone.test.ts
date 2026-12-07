@@ -4,12 +4,15 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createGitHubHandlers } from '../src/lib/github/api'
 import { GitHubClient } from '../src/lib/github/client'
 import type { GitHubConfig } from '../src/lib/github/config'
 import { GitHubStore } from '../src/lib/github/store'
-import { createLandingZoneHandlers, isParameterFilePath } from '../src/lib/landing-zone/api'
+import { createLandingZoneHandlers } from '../src/lib/landing-zone/api'
+import { isParameterFilePath } from '../src/lib/landing-zone/model'
 import { applyParameterEdits } from '../src/lib/landing-zone/parameter-edit'
 import { parseTemplate, templateOf } from '../src/lib/landing-zone/template'
+import { createProjectItemHandlers } from '../src/lib/project-api'
 import { ProjectStore } from '../src/lib/project-store'
 
 const origin = 'http://localhost:3000'
@@ -88,7 +91,7 @@ function workspace() {
   return { projects, github, close() { github.close(); projects.close(); rmSync(directory, { recursive: true, force: true }) } }
 }
 
-test('the landing zone is one separate project per organization, owned by an owner and hidden from the project list', () => {
+test('the landing zone is one project per organization, created by an owner and listed for the people who have access', () => {
   const w = workspace()
   try {
     const org = w.projects.createOrganization('olivia', 'Olivia', 'Contoso')
@@ -101,10 +104,14 @@ test('the landing zone is one separate project per organization, owned by an own
     if (typeof created === 'string') return
     assert.equal(w.projects.createLandingZoneProject('olivia', org.id, 'Another'), 'exists')
 
-    // Not a normal project: not listed, not reachable through the project pages.
-    assert.deepEqual(w.projects.listAccessible('olivia'), [])
-    assert.deepEqual(w.projects.projectsOfOrganization(org.id), [])
-    assert.equal(w.projects.access('olivia', created.id), undefined)
+    // A project like any other for the people who have access: listed, and openable through the project pages, marked as the landing zone.
+    assert.deepEqual(w.projects.listAccessible('olivia').map(item => [item.name, item.kind, item.role]), [['Landing zone', 'landing-zone', 'admin']])
+    assert.deepEqual(w.projects.listAccessible('adam').map(item => [item.name, item.kind, item.role]), [['Landing zone', 'landing-zone', 'admin']])
+    assert.deepEqual(w.projects.listAccessible('mia'), [])
+    assert.deepEqual(w.projects.projectsOfOrganization(org.id).map(item => item.name), ['Landing zone'])
+    assert.equal(w.projects.access('adam', created.id)?.kind, 'landing-zone')
+    assert.equal(w.projects.access('mia', created.id), undefined)
+    assert.equal(w.projects.isLandingZone(created.id), true)
 
     // Access: owners and admins, plus the people added to the project. Other organization members are not in.
     assert.deepEqual(w.projects.landingZones('olivia').map(item => item.role), ['admin'])
@@ -112,6 +119,7 @@ test('the landing zone is one separate project per organization, owned by an own
     assert.deepEqual(w.projects.landingZones('mia'), [])
     w.projects.acceptInvite('dave', 'Dave', w.projects.createInvite(created.id, 'developer', 'olivia').token)
     assert.deepEqual(w.projects.landingZones('dave').map(item => [item.role, item.organizationName]), [['developer', 'Contoso']])
+    assert.deepEqual(w.projects.listAccessible('dave').map(item => [item.name, item.role]), [['Landing zone', 'developer']])
     assert.equal(w.projects.landingZone('mia', created.id), undefined)
 
     // The organization cannot be deleted while it has a landing zone, and its repository link goes with it.
@@ -221,6 +229,9 @@ test('owners link the landing zone repository, and everyone with access changes 
     assert.deepEqual(listed.map(item => item.role), ['admin'])
     const project = { id: listed[0].id }
     assert.equal(w.projects.landingZoneOf(org.id)?.id, project.id)
+    // The project works on the organization's repository: its own link is a copy, so groups and pull requests work as in any project.
+    assert.deepEqual(w.github.getProjectLink(project.id), { userId: 'olivia', githubId: 15, installationId: 12, id: 24, fullName: 'example/lz', private: true })
+    assert.equal(w.github.projectRole('adam', project.id), 'admin')
     user = { id: 'olivia', name: 'Olivia' }
     assert.equal((await (await call(handlers.organizationStatus, org.id)).json()).project.id, project.id)
     w.projects.acceptInvite('dave', 'Dave', w.projects.createInvite(project.id, 'developer', 'olivia').token)
@@ -327,6 +338,33 @@ test('the list of landing zones needs a sign-in but not GitHub configuration', a
     assert.deepEqual((await (await handlers.list()).json()).landingZones, [])
     user = { id: 'olivia' }
     assert.deepEqual((await (await handlers.list()).json()).landingZones.map((item: { name: string }) => item.name), ['Landing zone'])
+  } finally {
+    w.close()
+  }
+})
+
+test('the landing zone repository cannot be changed from the project pages', async () => {
+  const w = workspace()
+  try {
+    const org = w.projects.createOrganization('olivia', 'Olivia', 'Contoso')
+    const zone = w.projects.createLandingZoneProject('olivia', org.id, 'Landing zone')
+    if (typeof zone === 'string') throw new Error(zone)
+    const normal = w.projects.createIn('olivia', org.id, { name: 'App', description: '' })!
+    const handlers = createGitHubHandlers({ identity: async () => ({ id: 'olivia' }), config: () => config, store: () => w.github, client: () => { throw new Error('unused') } })
+    const link = (projectId: string) => handlers.link(new Request(`${origin}/api/github/link`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ projectId, installationId: 12, repositoryId: 24 }) }))
+    const create = (projectId: string) => handlers.createRepository(new Request(`${origin}/api/github/create-repository`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ projectId, name: 'x' }) }))
+    for (const attempt of [link, create]) {
+      const refused = await attempt(zone.id)
+      assert.deepEqual([refused.status, (await refused.json()).code], [409, 'landing-zone-managed'])
+    }
+    // Other projects are not refused for this reason: they go on to the GitHub connection check, which this setup has not made.
+    const other = await link(normal.id)
+    assert.deepEqual([other.status, (await other.json()).code], [409, 'github-not-connected'])
+    // The project cannot be deleted from its own pages either.
+    const items = createProjectItemHandlers({ configured: () => true, identity: async () => ({ id: 'olivia' }), store: () => w.projects, origin: () => origin })
+    const removed = await items.DELETE(new Request(`${origin}/api/projects/${zone.id}`, { method: 'DELETE', headers: { origin } }), zone.id)
+    assert.equal(removed.status, 409)
+    assert.equal(w.projects.isLandingZone(zone.id), true)
   } finally {
     w.close()
   }

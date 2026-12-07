@@ -198,7 +198,7 @@ export function ProjectsWorkspace() {
                     </div>
                     <span className="mt-4 block font-semibold">{project.name}</span>
                     <span className="mt-1 block text-sm text-slate-500 dark:text-slate-400">{project.description || 'No description'}</span>
-                    <span className="mt-4 block text-xs font-medium text-slate-500 dark:text-slate-400">{project.role === 'admin' ? 'Project admin' : 'Developer'}</span>
+                    <span className="mt-4 block text-xs font-medium text-slate-500 dark:text-slate-400">{project.kind === 'landing-zone' ? 'Landing zone · ' : ''}{project.role === 'admin' ? 'Project admin' : 'Developer'}</span>
                   </Link>
                 ))}
               </div>

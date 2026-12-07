@@ -7,9 +7,12 @@ description: A central landing zone repository that people with access can chang
 
 An organization can link one central **landing zone** repository. It is separate from the repositories of
 individual projects, which are linked from each project's Repository page and are not affected.
-People who are given access open **Landing zone** in the left menu and see a read-only picture of the
-landing zone's components. They can change the values in its parameter files and propose the change as
-a pull request. They cannot change a Bicep template.
+The landing zone is also a project, listed on the Projects page as "Landing zone" for the people who have
+access, and it works on the landing zone repository like any project: its **IaC groups** open the repository's Bicep
+files on the canvas or [as code](iac-canvas.md#canvas-and-code), so people with the right to do so can change the
+templates there. The left menu entry is the safer, narrower way in: people who open **Landing zone** there see a
+read-only picture of the components, and can change the values in the parameter files and propose the change as a
+pull request. They cannot change a Bicep template from that page.
 
 ## Set up (organization owners)
 
@@ -38,8 +41,11 @@ waiting for a decision. The repository itself is never touched. Linking again cr
 | Landing zone developer | Yes | No | No |
 | Other organization members | No | No | No |
 
-Organization owners and admins see the **Landing zone** menu item as soon as the repository is linked. Other organization members who were not added to the landing zone do not see it and get "not found".
-The landing zone does not appear in the Projects list.
+Organization owners and admins see the **Landing zone** menu item and project as soon as the repository is linked. Other
+organization members who were not added to the landing zone do not see either and get "not found".
+
+The project's repository is the organization's landing zone repository: its Repository page cannot change it, and the
+project cannot be deleted from its own settings. Both are done by unlinking on the organization page.
 
 ## What you see
 
@@ -62,6 +68,26 @@ The server applies your changes to the file on GitHub itself, replacing only the
 else in the file differs, including the `using` line, comments and every other parameter. It accepts
 `.bicepparam` paths only: Bicep templates and every other file are refused. This matters because a
 parameter file is code that a pipeline runs.
+
+## Ask AI
+
+Choose **Ask AI** above the parameter files to chat with Claude or GitHub Copilot about the values, for example "set
+`deployBastion` to false in the test files" or "which values differ between prod and test?". It uses the AI connections
+and default model from your profile (see [AI connections](ai-connections.md)).
+
+* The first time you use a provider in a landing zone, CloudBlueprint asks for consent. Consent is stored per person,
+  landing zone and provider, and you can stop sharing at any time.
+* Each request sends your prompt, the file you have open, your unsaved changes, the last few messages, and the parameter
+  files the assistant reads: file names, parameter names, descriptions and plain values. Expressions, environment
+  variable lines and values the template marks secure are never sent.
+* The assistant reads files through two read-only tools and proposes new values. The server tries every proposed value on
+  the file as it is on GitHub, with the same rules as saving: the parameter must already be set, be a plain value and keep its
+  kind. Anything that fails is shown with the reason and is not offered.
+* **Add changes to my changes** puts the accepted values into your own unsaved changes. You can edit or revert them, review
+  them and open the pull request as usual, so an admin still approves every change. The assistant cannot save, change
+  templates or deploy.
+
+Requests are limited to one at a time per person and to ten a minute, and can take a minute or more.
 
 ## Approvals
 

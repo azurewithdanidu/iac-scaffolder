@@ -153,6 +153,27 @@ export class GitHubStore {
     `).run(organizationId, userId, githubId, repository.installationId, repository.id, repository.fullName, Number(repository.private), new Date().toISOString())
   }
 
+  // The landing zone project works on the organization's landing zone repository. Its project link is a copy of the organization link,
+  // written here and by nobody else, so everything that works from a project's link (groups, pull requests) works unchanged.
+  syncLandingZoneProject(organizationId: string, projectId: string) {
+    const link = this.getLandingZoneLink(organizationId)
+    if (!link) return
+    this.db.prepare(`
+      INSERT INTO github_project_links (project_id, user_id, github_id, installation_id, repository_id, full_name, is_private)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(project_id) DO UPDATE SET user_id = excluded.user_id, github_id = excluded.github_id, installation_id = excluded.installation_id,
+        repository_id = excluded.repository_id, full_name = excluded.full_name, is_private = excluded.is_private
+    `).run(projectId, link.userId, link.githubId, link.installationId, link.id, link.fullName, Number(link.private))
+  }
+
+  isLandingZoneProject(projectId: string): boolean {
+    try {
+      return !!this.db.prepare("SELECT 1 FROM projects WHERE id = ? AND kind = 'landing-zone'").get(projectId)
+    } catch {
+      return false
+    }
+  }
+
   unlinkLandingZone(organizationId: string) {
     this.db.prepare('DELETE FROM organization_landing_zones WHERE organization_id = ?').run(organizationId)
   }

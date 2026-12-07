@@ -66,6 +66,13 @@ selected provider.
 The assistant cannot save, commit or deploy. Copilot sessions run without file, shell or web
 tools. Requests are limited to one at a time per user and can take a minute or more.
 
+## Landing zone assistant
+
+The landing zone page has its own **Ask AI** chat for changing parameter file values. It uses the same connections,
+default models and per-project consent as the design assistant, but reads parameter files from the organization's
+landing zone repository instead of a canvas, and can only propose new values for parameters that are already set. See
+[Landing zone](landing-zone.md#ask-ai) for what is shared and how proposals are checked.
+
 ## Data and production limitations
 
 Connecting Claude sends the API key to Anthropic for model discovery. Connecting Copilot
