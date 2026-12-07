@@ -188,28 +188,41 @@ test('owners link the landing zone repository, and everyone with access changes 
     assert.equal((await call(handlers.organizationStatus, org.id)).status, 403)
     user = { id: 'olivia', name: 'Olivia' }
     assert.equal((await call(handlers.organizationLink, org.id, 'PUT', linkBody, 'https://evil.example')).status, 403)
-    assert.equal((await call(handlers.createProject, org.id, 'POST', {})).status, 409)
     w.github.bindInstallationOfOrganization(org.id, 99)
     assert.equal((await call(handlers.organizationLink, org.id, 'PUT', linkBody)).status, 409)
     assert.deepEqual((await (await call(handlers.organizationRepositories, org.id)).json()).repositories, [])
     const other = w.projects.createOrganization('olivia', 'Olivia', 'Fabrikam')
     assert.equal(w.github.installationOfOrganization(other.id), null)
-    assert.equal((await call(handlers.organizationLink, other.id, 'PUT', linkBody)).status, 200)
+    assert.equal(w.projects.landingZoneOf(other.id), undefined)
+    const linked = await call(handlers.organizationLink, other.id, 'PUT', linkBody)
+    assert.equal(linked.status, 200)
     assert.equal(w.github.installationOfOrganization(other.id), 12)
     assert.equal(w.github.getLandingZoneLink(other.id)?.fullName, 'example/lz')
-    w.github.unlinkLandingZone(other.id)
+    // Linking the repository creates the landing zone project, with the owner as its admin.
+    const created = w.projects.landingZoneOf(other.id)
+    assert.equal((await linked.json()).project.id, created?.id)
+    assert.deepEqual(w.projects.landingZones('olivia').map(item => [item.organizationName, item.role]), [['Fabrikam', 'admin']])
+    // Unlinking removes the project with it.
+    assert.equal((await call(handlers.organizationUnlink, other.id, 'DELETE')).status, 200)
+    assert.equal(w.projects.landingZoneOf(other.id), undefined)
+    assert.deepEqual(w.projects.landingZones('olivia'), [])
 
     // An installation that is already fixed is never overwritten. The first organization stays on 99, so its link is set directly below.
     w.github.bindInstallationOfOrganization(org.id, 12)
     assert.equal(w.github.installationOfOrganization(org.id), 99)
+    // An organization linked before projects were created automatically: an admin who opens the landing zone list gets the project.
     w.github.linkLandingZone(org.id, 'olivia', 15, { id: 24, installationId: 12, fullName: 'example/lz', private: true })
+    assert.equal(w.projects.landingZoneOf(org.id), undefined)
+    user = { id: 'mia', name: 'Mia' }
+    assert.deepEqual((await (await handlers.list()).json()).landingZones, [])
+    assert.equal(w.projects.landingZoneOf(org.id), undefined)
     user = { id: 'adam', name: 'Adam' }
-    assert.equal((await call(handlers.createProject, org.id, 'POST', {})).status, 403)
+    const listed = (await (await handlers.list()).json()).landingZones as Array<{ id: string; role: string }>
+    assert.deepEqual(listed.map(item => item.role), ['admin'])
+    const project = { id: listed[0].id }
+    assert.equal(w.projects.landingZoneOf(org.id)?.id, project.id)
     user = { id: 'olivia', name: 'Olivia' }
-    const created = await call(handlers.createProject, org.id, 'POST', { name: 'Platform' })
-    assert.equal(created.status, 201)
-    const project = (await created.json()).project as { id: string }
-    assert.equal((await call(handlers.createProject, org.id, 'POST', {})).status, 409)
+    assert.equal((await (await call(handlers.organizationStatus, org.id)).json()).project.id, project.id)
     w.projects.acceptInvite('dave', 'Dave', w.projects.createInvite(project.id, 'developer', 'olivia').token)
     w.projects.acceptInvite('lena', 'Lena', w.projects.createInvite(project.id, 'admin', 'olivia').token)
 
@@ -283,7 +296,7 @@ test('owners link the landing zone repository, and everyone with access changes 
     assert.equal((await (await call(handlers.read, project.id)).json()).code, 'github-app-key-missing')
     appConfigured = true
 
-    // Unlinking waits for open pull requests, and removing the project leaves the repository link to the owner.
+    // Unlinking waits for open pull requests, then removes the repository link and the landing zone project with its people.
     user = { id: 'dave', name: 'Dave' }
     await save([{ path: prod.path, sha: files.get(prod.path)?.sha, changes: [{ name: 'hubName', value: 'vnet-hub-3' }] }])
     user = { id: 'olivia', name: 'Olivia' }
@@ -293,8 +306,10 @@ test('owners link the landing zone repository, and everyone with access changes 
     user = { id: 'olivia', name: 'Olivia' }
     assert.equal((await call(handlers.organizationUnlink, org.id, 'DELETE')).status, 200)
     assert.equal(w.github.getLandingZoneLink(org.id), null)
+    assert.equal(w.projects.landingZoneOf(org.id), undefined)
     user = { id: 'dave', name: 'Dave' }
-    assert.equal((await (await call(handlers.read, project.id)).json()).code, 'landing-zone-not-linked')
+    assert.equal((await call(handlers.read, project.id)).status, 404)
+    assert.deepEqual(w.projects.landingZones('dave'), [])
   } finally {
     w.close()
   }

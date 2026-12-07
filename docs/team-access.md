@@ -16,7 +16,7 @@ Every project belongs to an organization. Organization roles sit above project r
 Each person gets a personal workspace automatically, and projects that existed before organizations were
 moved into their creator's personal workspace. Create more organizations from the Projects page, then use
 the organization page to rename it, see its projects and invite admins or members with a single-use link
-(72 hours). Any member can create a project in it and becomes that project's owner. One organization uses one GitHub installation: the first linked repository fixes it, and later projects can only link repositories from that installation. All of this is stored in CloudBlueprint's
+(72 hours). Someone who is already a member and is invited as an admin is promoted; an invitation never lowers a role. Any member can create a project in it and becomes that project's owner. One organization uses one GitHub installation: the first linked repository fixes it, and later projects can only link repositories from that installation. All of this is stored in CloudBlueprint's
 own database, not in Entra groups, because people can belong to several organizations and every request
 needs a fast role check. Entra remains the sign-in provider.
 
@@ -37,7 +37,7 @@ project. Roles are enforced on the server for every request, not only in the int
 
 An admin opens the project's **Settings**, chooses a role and selects **Create invite link**. The
 link works once and expires after 72 hours. The invited person signs in, sees which project and
-role they are joining, and accepts. Admins can change a member's role or remove them, and anyone can
+role they are joining, and accepts; a developer who accepts an invitation as admin is promoted. Admins can change a member's role or remove them, and anyone can
 leave a project they were invited to.
 
 ## Propose and approve changes

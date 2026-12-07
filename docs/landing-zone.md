@@ -21,11 +21,13 @@ change it.
    zone repository fixes it, in the same way the first project repository does, and later project repositories
    then have to come from the same installation. Project members can only use the landing zone when the GitHub
    App ID and private key are configured on the server (see [GitHub App setup](github-app.md)).
-2. **Create the landing zone.** This creates the landing zone project, one per organization.
+2. **The landing zone is created for you.** Linking the repository creates the landing zone project, one per
+   organization, with the owner as its admin. An organization that linked its repository earlier gets its landing zone
+   the next time an owner or admin opens the **Landing zone** menu or the organization page.
 3. **Add people.** Open the landing zone's **People** page and invite people as developers or admins.
 
-Removing the landing zone project does not touch the repository link or the repository. Unlinking the repository
-is refused while pull requests are waiting for a decision.
+Unlinking the repository also removes the landing zone and its list of people, and is refused while pull requests are
+waiting for a decision. The repository itself is never touched. Linking again creates a new landing zone.
 
 ## Who can do what
 
@@ -36,7 +38,7 @@ is refused while pull requests are waiting for a decision.
 | Landing zone developer | Yes | No | No |
 | Other organization members | No | No | No |
 
-Organization members who were not added to the landing zone do not see the menu item and get "not found".
+Organization owners and admins see the **Landing zone** menu item as soon as the repository is linked. Other organization members who were not added to the landing zone do not see it and get "not found".
 The landing zone does not appear in the Projects list.
 
 ## What you see

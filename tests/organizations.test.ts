@@ -85,3 +85,36 @@ test('an organization uses one GitHub installation, fixed by its first linked re
     rmSync(directory, { recursive: true, force: true })
   }
 })
+
+test('an invitation as admin promotes an existing member or developer and never lowers a role', () => {
+  const store = new ProjectStore(':memory:')
+  const org = store.createOrganization('alice', 'Alice', 'Contoso')
+  const accept = (token: string, userId: string) => store.acceptOrganizationInvite(userId, userId, token)
+  const invite = (role: 'admin' | 'member') => store.createOrganizationInvite(org.id, role, 'alice').token
+
+  // A new person joins with the invited role; an existing member invited as admin becomes an admin.
+  assert.deepEqual(accept(invite('member'), 'bob'), { organizationId: org.id, role: 'member' })
+  assert.equal(accept(invite('member'), 'bob'), 'already-member')
+  assert.deepEqual(accept(invite('admin'), 'bob'), { organizationId: org.id, role: 'admin' })
+  assert.equal(store.organizationRole('bob', org.id), 'admin')
+  // An admin invited as member stays admin, the owner stays the owner, and the single-use link is spent either way.
+  assert.equal(accept(invite('member'), 'bob'), 'already-member')
+  assert.equal(accept(invite('admin'), 'alice'), 'already-member')
+  assert.equal(store.organizationRole('bob', org.id), 'admin')
+  assert.equal(store.organizationRole('alice', org.id), 'owner')
+  const spent = invite('admin')
+  assert.equal(accept(spent, 'carol') !== 'invalid', true)
+  assert.equal(accept(spent, 'dave'), 'invalid')
+
+  const project = store.createIn('alice', org.id, input)!
+  const projectInvite = (role: 'admin' | 'developer') => store.createInvite(project.id, role, 'alice').token
+  assert.deepEqual(store.acceptInvite('erin', 'Erin', projectInvite('developer')), { projectId: project.id, role: 'developer' })
+  assert.equal(store.acceptInvite('erin', 'Erin', projectInvite('developer')), 'already-member')
+  assert.deepEqual(store.acceptInvite('erin', 'Erin', projectInvite('admin')), { projectId: project.id, role: 'admin' })
+  assert.equal(store.role('erin', project.id), 'admin')
+  assert.equal(store.acceptInvite('erin', 'Erin', projectInvite('developer')), 'already-member')
+  assert.equal(store.role('erin', project.id), 'admin')
+  // Organization admins are already admins of every project, so a project invitation changes nothing for them.
+  assert.equal(store.acceptInvite('bob', 'Bob', projectInvite('admin')), 'already-member')
+  assert.equal(store.members(project.id).filter(member => member.userId === 'erin').length, 1)
+})

@@ -43,7 +43,8 @@ test('project roles, invitations and membership follow the admin and developer r
     assert.equal(w.projects.role('bob', project.id), 'developer')
     assert.equal(w.projects.access('bob', project.id)?.owner, false)
 
-    const second = w.projects.createInvite(project.id, 'admin', 'alice')
+    // Someone who already has the invited role (or a higher one) is refused; an admin invitation to a developer promotes instead (see organizations.test.ts).
+    const second = w.projects.createInvite(project.id, 'developer', 'alice')
     assert.equal(w.projects.acceptInvite('bob', 'Bob', second.token), 'already-member')
     assert.equal(w.projects.acceptInvite('alice', 'Alice', second.token), 'already-member')
     const raw = new Database(w.path)
