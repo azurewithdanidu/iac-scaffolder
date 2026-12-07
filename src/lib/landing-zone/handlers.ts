@@ -4,7 +4,12 @@ import { GitHubClient } from '../github/client'
 import { getGitHubConfig } from '../github/config'
 import { getGitHubStore } from '../github/store'
 import { getProjectStore } from '../project-store'
+import { createProviderAccess } from '../ai/assistant/credentials'
+import { runClaudeAssistant, runCopilotAssistant } from '../ai/assistant/providers'
+import { getAiStore } from '../ai/store'
+import { getVault } from '../ai/vault'
 import { createLandingZoneHandlers } from './api'
+import { createLandingZoneAssistant } from './assistant'
 
 let installationTokens: ReturnType<typeof createInstallationTokens> | undefined
 
@@ -20,4 +25,14 @@ export const landingZoneHandlers = createLandingZoneHandlers({
     installationTokens ??= createInstallationTokens(app)
     return new GitHubClient(await installationTokens(installationId, repositoryName))
   },
+})
+
+export const landingZoneAssistant = createLandingZoneAssistant({
+  identity: getCurrentIdentity,
+  origin: () => process.env.NEXTAUTH_URL ? new URL(process.env.NEXTAUTH_URL).origin : undefined,
+  access: landingZoneHandlers.access,
+  store: getAiStore,
+  credential: createProviderAccess({ store: getAiStore, vault: getVault, githubConfig: getGitHubConfig, githubStore: getGitHubStore, githubClient: token => new GitHubClient(token) }).credential,
+  runClaude: (key, run) => runClaudeAssistant(key, run),
+  runCopilot: runCopilotAssistant,
 })

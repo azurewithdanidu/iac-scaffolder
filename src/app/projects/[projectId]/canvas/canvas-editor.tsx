@@ -19,6 +19,7 @@ import {
 import { validateCanvas, type CanvasIssue } from '@/lib/canvas/validate'
 import { IacCanvas, customNodeId, type CanvasSelection } from '../iac-canvas'
 import { AssistantPanel } from './assistant-panel'
+import { CodeView, type ParameterApplied } from './code-view'
 import { LinkPanel } from './link-panel'
 import { ParametersPanel } from './parameters-panel'
 import { ScopePanel } from './scope-panel'
@@ -88,6 +89,9 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
   const [saved, setSaved] = useState<SaveResult | null>(null)
   const [activeSetId, setActiveSetId] = useState(initial.model.parameterSets?.[0]?.id ?? '')
   const [handledOutside, setHandledOutside] = useState<Set<string>>(new Set())
+  // The canvas or the files as code. Text typed in the code view stays a draft until it is applied to the design.
+  const [view, setView] = useState<'canvas' | 'code'>('canvas')
+  const [codeDrafts, setCodeDrafts] = useState<Record<string, string>>({})
 
   const fileName = group.path.slice(group.path.lastIndexOf('/') + 1)
   const generated = useMemo(() => generateBicep(model, { groupPath: group.path, schemaFor: resource => schemas.get(schemaKey(resource.module, resource.version)) }), [model, schemas, group.path])
@@ -157,6 +161,29 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     setReviewing(false)
     setError('')
     setUndoModel(null)
+  }
+
+  const codeBase = (key: string) => key === 'template' ? model.customCode : generated.parameterFiles.find(file => file.setId === key)?.content
+  const setCodeDraft = (key: string, text: string | null) => setCodeDrafts(current => {
+    const next = { ...current }
+    if (text === null || text === codeBase(key)) delete next[key]
+    else next[key] = text
+    return next
+  })
+  const codeDirty = Object.keys(codeDrafts).length > 0
+  function switchView(next: 'canvas' | 'code') {
+    if (next === view) return
+    if (codeDirty && !window.confirm('Discard the code changes that are not applied to the design?')) return
+    setCodeDrafts({})
+    setView(next)
+    setPalette(false)
+    setAssistant(false)
+    setReviewing(false)
+  }
+  function applyParameterCode(setId: string, text: string): ParameterApplied {
+    const result = adoptParameterFile(model, setId, text, generated.parameters)
+    change(() => result.model)
+    return { changed: result.changed, ignored: result.ignored }
   }
 
   const ensureDnsVersion = useCallback(() => {
@@ -341,13 +368,13 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           <p className="text-xs text-slate-500">{dirty ? 'Unsaved canvas changes' : saved ? `Pull request #${saved.pullRequestNumber} opened` : hasChanges ? 'Ready to save' : 'In sync with GitHub'} · {model.resources.length} resources · {model.links.length} links · base branch {group.branch}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={busy} onClick={() => { setPalette(true); setAssistant(false); setSelection(null); setReviewing(false) }}><Plus className="mr-2 h-4 w-4" /> Add resource</Button>
-          <Button type="button" variant="outline" disabled={busy || !!preview || model.resources.length < 2} onClick={() => { const previous = model; change(current => autoArrange(current)); setUndoModel(previous); setNotice('Resources rearranged by their links.') }}><LayoutGrid className="mr-2 h-4 w-4" /> Auto-arrange</Button>
-          <Button type="button" variant="outline" disabled={busy} onClick={() => { setAssistant(true); setPalette(false); setSelection(null); setReviewing(false) }}><Sparkles className="mr-2 h-4 w-4 text-violet-600" /> Ask AI</Button>
+          <Button type="button" variant="outline" disabled={busy || view === 'code'} onClick={() => { setPalette(true); setAssistant(false); setSelection(null); setReviewing(false) }}><Plus className="mr-2 h-4 w-4" /> Add resource</Button>
+          <Button type="button" variant="outline" disabled={busy || view === 'code' || !!preview || model.resources.length < 2} onClick={() => { const previous = model; change(current => autoArrange(current)); setUndoModel(previous); setNotice('Resources rearranged by their links.') }}><LayoutGrid className="mr-2 h-4 w-4" /> Auto-arrange</Button>
+          <Button type="button" variant="outline" disabled={busy || view === 'code'} onClick={() => { setAssistant(true); setPalette(false); setSelection(null); setReviewing(false) }}><Sparkles className="mr-2 h-4 w-4 text-violet-600" /> Ask AI</Button>
           <Button type="button" variant="outline" disabled={busy || check?.status === 'running'} onClick={runCheck}>
             {check?.status === 'running' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />} Check Bicep
           </Button>
-          <Button type="button" disabled={busy || !hasChanges || errors.length > 0 || !driftAccepted || outsideChanges.length > 0} onClick={openReview}><GitPullRequest className="mr-2 h-4 w-4" /> Review and save</Button>
+          <Button type="button" disabled={busy || !hasChanges || errors.length > 0 || !driftAccepted || outsideChanges.length > 0 || codeDirty} onClick={openReview}><GitPullRequest className="mr-2 h-4 w-4" /> Review and save</Button>
         </div>
       </div>
 
@@ -404,116 +431,132 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           <Button type="button" size="sm" onClick={upgrade} disabled={busy}>Upgrade to parameters</Button>
         </div>
       )}
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px]">
-        <IacCanvas model={preview?.model ?? model} selection={preview ? null : selection} issueCounts={preview ? new Map() : issueCounts} disabled={busy || !!preview} marks={preview ?? undefined}
-          onSelect={next => { setSelection(next); if (next) { setPalette(false); setAssistant(false); setReviewing(false) } }}
-          onMove={(id, position) => change(current => id === customNodeId ? { ...current, customPosition: position } : { ...current, resources: current.resources.map(resource => resource.id === id ? { ...resource, position } : resource) })}
-          onConnect={connect} />
-        <fieldset disabled={busy} aria-label="Details panel" className="h-[560px] min-w-0 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-950">
-          {assistant ? (
-            <AssistantPanel projectId={group.projectId} model={model} onPreview={setProposed} onClose={() => setAssistant(false)}
-              onApply={(canvas, summary) => {
-                const previous = model
-                change(() => ({ ...canvas, generatedHash: previous.generatedHash }))
-                setUndoModel(previous)
-                setSelection(null)
-                setNotice(`Applied the assistant’s changes. ${summary.split('\n')[0].slice(0, 200)}`)
-              }} />
-          ) : palette ? (
-            <ResourcePalette avm={avm} adding={adding} onAdd={addModule} onClose={() => setPalette(false)} />
-          ) : selectedResource ? (
-            <ResourceForm
-              key={selectedResource.id}
-              resource={viewResource ?? selectedResource}
-              resourceGroups={model.scope === 'subscription' ? viewModel.resourceGroups ?? [] : undefined}
-              onResourceGroup={resourceGroup => change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, resourceGroup } : resource) }))}
-              parametersEnabled={parametersOn}
-              parameterFileName={parametersOn ? activeSet?.name : undefined}
-              schema={schemaFor(selectedResource)}
-              schemaError={schemaErrors.get(schemaKey(selectedResource.module, selectedResource.version))}
-              versions={versionLists.get(selectedResource.module) ?? null}
-              issues={issues.filter(issue => issue.target === selectedResource.id)}
-              managed={linkManagedParameters(model, selectedResource.id)}
-              onChange={params => change(current => {
-                if (!hasParameters(current)) return { ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, params } : resource) }
-                const view = applySet(current, activeSet?.id, generated.parameters).resources.find(resource => resource.id === selectedResource.id)?.params ?? {}
-                let next = current
-                for (const name of Array.from(new Set([...Object.keys(view), ...Object.keys(params)]))) {
-                  if (JSON.stringify(view[name]) !== JSON.stringify(params[name])) {
-                    next = commitResourceParameter(next, selectedResource.id, name, params[name], activeSet?.id, {
-                      declared: generated.parameters,
-                      defaultOf: (resourceId, parameter) => { const owner = next.resources.find(item => item.id === resourceId); const details = owner ? schemaFor(owner) : undefined; return moduleDefault(details?.parameters.find(item => item.name === parameter)) },
-                    })
-                  }
-                }
-                return next
-              })}
-              onOutputs={outputs => change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, outputs } : resource) }))}
-              onRename={(id, deploymentName) => rename(selectedResource, id, deploymentName)}
-              onVersion={version => { ensureSchema(selectedResource.module, version); change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, version } : resource) })) }}
-              onRemove={() => {
-                if (!window.confirm(`Remove ${selectedResource.id} and its links from the canvas?`)) return
-                change(current => {
-                  const gone = current.links.filter(link => link.source === selectedResource.id || link.target === selectedResource.id)
-                  const cleaned = gone.reduce((model, link) => removeLinkValues(model, link.id), removeResourceValues(current, selectedResource.id))
-                  return { ...cleaned, resources: current.resources.filter(resource => resource.id !== selectedResource.id), links: current.links.filter(link => link.source !== selectedResource.id && link.target !== selectedResource.id) }
-                })
-                setSelection(null)
-              }}
-              onClose={() => setSelection(null)}
-              onRetrySchema={() => ensureSchema(selectedResource.module, selectedResource.version)}
-            />
-          ) : selectedLink ? (
-            <LinkPanel
-              key={selectedLink.id}
-              link={viewLink ?? selectedLink}
-              model={viewModel}
-              parameterFileName={parametersOn ? activeSet?.name : undefined}
-              alternatives={alternativesFor(selectedLink)}
-              schemaFor={id => { const resource = model.resources.find(item => item.id === id); return resource ? schemaFor(resource) : undefined }}
-              issues={issues.filter(issue => issue.target === selectedLink.id)}
-              onChange={link => change(current => hasParameters(current) ? commitLink(current, link, activeSet?.id) : { ...current, links: current.links.map(item => item.id === selectedLink.id ? link : item) })}
-              onChangeRule={option => {
-                const remaining = { ...model, links: model.links.filter(item => item.id !== selectedLink.id) }
-                const link = createLink(remaining, option, schemaFor)
-                if (link.rule === 'private-endpoint' && link.settings.dns.mode === 'create') ensureDnsVersion()
-                change(current => ({ ...removeLinkValues(current, selectedLink.id), links: [...current.links.filter(item => item.id !== selectedLink.id), link] }))
-                setSelection({ kind: 'link', id: link.id })
-              }}
-              onRemove={() => { change(current => ({ ...removeLinkValues(current, selectedLink.id), links: current.links.filter(item => item.id !== selectedLink.id) })); setSelection(null) }}
-              onClose={() => setSelection(null)}
-              onNeedDnsVersion={ensureDnsVersion}
-            />
-          ) : selection?.kind === 'custom' ? (
-            <div className="space-y-3">
-              <h4 className="flex items-center gap-2 font-semibold"><FileCode2 className="h-4 w-4" /> Custom Bicep</h4>
-              <p className="text-xs text-slate-600 dark:text-slate-400">Bicep that the canvas does not manage is kept exactly as written and added after the generated modules. It can reference canvas resources by their identifiers.</p>
-              <label htmlFor="custom-code" className="sr-only">Custom Bicep</label>
-              <textarea id="custom-code" rows={20} spellCheck={false} value={model.customCode}
-                onChange={event => { const customCode = event.target.value; change(current => ({ ...current, customCode })) }}
-                className="w-full rounded-md border border-slate-300 bg-white p-2 font-mono text-xs dark:border-slate-600 dark:bg-slate-900" />
-              {issues.filter(issue => issue.target === 'custom').map((issue, index) => <p key={index} className="text-xs font-medium text-red-700 dark:text-red-400">{issue.message}</p>)}
-            </div>
-          ) : (
-            <div className="space-y-4 text-sm">
-              <h4 className="font-semibold">Design this group</h4>
-              <ol className="list-decimal space-y-2 pl-5 text-slate-600 dark:text-slate-300">
-                <li>Choose <strong>Add resource</strong> to search all Azure Verified Modules and patterns.</li>
-                <li>Select a card to fill in its required values. Advanced settings are optional.</li>
-                <li>Drag from one card’s handle to another to link them.</li>
-                <li>Choose <strong>Review and save</strong> to check the Bicep and open a pull request for an admin to approve.</li>
-              </ol>
-              {parametersOn && <ScopePanel model={model} onChange={change} />}
-              <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs dark:border-slate-700 dark:bg-slate-900">
-                <p className="font-semibold">Supported links</p>
-                <p><span className="font-medium text-teal-700">Private endpoint</span>: Storage, Key Vault, App Service and other resources with private endpoint support, to a virtual network. Creates the subnet and private DNS zone if needed.</p>
-                <p><span className="font-medium text-teal-700">VNet integration</span>: App Service or Function App to a virtual network, using a delegated subnet.</p>
-                <p><span className="font-medium text-violet-700">Managed identity access</span>: a resource with a managed identity to a resource it needs access to, such as App Service to Key Vault.</p>
-              </div>
-            </div>
-          )}
-        </fieldset>
+      <div role="group" aria-label="View" className="mt-4 flex flex-wrap items-center gap-3">
+        <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-sm dark:border-slate-600 dark:bg-slate-900">
+          {(['canvas', 'code'] as const).map(mode => (
+            <button key={mode} type="button" aria-pressed={view === mode} disabled={busy} onClick={() => switchView(mode)}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium ${view === mode ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>
+              {mode === 'canvas' ? <LayoutGrid aria-hidden="true" className="h-4 w-4" /> : <FileCode2 aria-hidden="true" className="h-4 w-4" />}{mode === 'canvas' ? 'Canvas' : 'Code'}
+            </button>
+          ))}
+        </div>
+        {view === 'code' && <p className="text-xs text-slate-500">Edit the template and parameter files as code. Applied changes are part of the same design as the canvas.</p>}
       </div>
+      {view === 'code' ? (
+        <CodeView fileName={fileName} generated={generated} customCode={model.customCode} customIssues={issues.filter(issue => issue.target === 'custom').map(issue => issue.message)} disabled={busy}
+          drafts={codeDrafts} onDraft={setCodeDraft} onApplyTemplate={text => change(current => ({ ...current, customCode: text }))} onApplyParameters={applyParameterCode} />
+      ) : (
+        <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px]">
+          <IacCanvas model={preview?.model ?? model} selection={preview ? null : selection} issueCounts={preview ? new Map() : issueCounts} disabled={busy || !!preview} marks={preview ?? undefined}
+            onSelect={next => { setSelection(next); if (next) { setPalette(false); setAssistant(false); setReviewing(false) } }}
+            onMove={(id, position) => change(current => id === customNodeId ? { ...current, customPosition: position } : { ...current, resources: current.resources.map(resource => resource.id === id ? { ...resource, position } : resource) })}
+            onConnect={connect} />
+          <fieldset disabled={busy} aria-label="Details panel" className="h-[560px] min-w-0 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-950">
+            {assistant ? (
+              <AssistantPanel projectId={group.projectId} model={model} onPreview={setProposed} onClose={() => setAssistant(false)}
+                onApply={(canvas, summary) => {
+                  const previous = model
+                  change(() => ({ ...canvas, generatedHash: previous.generatedHash }))
+                  setUndoModel(previous)
+                  setSelection(null)
+                  setNotice(`Applied the assistant’s changes. ${summary.split('\n')[0].slice(0, 200)}`)
+                }} />
+            ) : palette ? (
+              <ResourcePalette avm={avm} adding={adding} onAdd={addModule} onClose={() => setPalette(false)} />
+            ) : selectedResource ? (
+              <ResourceForm
+                key={selectedResource.id}
+                resource={viewResource ?? selectedResource}
+                resourceGroups={model.scope === 'subscription' ? viewModel.resourceGroups ?? [] : undefined}
+                onResourceGroup={resourceGroup => change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, resourceGroup } : resource) }))}
+                parametersEnabled={parametersOn}
+                parameterFileName={parametersOn ? activeSet?.name : undefined}
+                schema={schemaFor(selectedResource)}
+                schemaError={schemaErrors.get(schemaKey(selectedResource.module, selectedResource.version))}
+                versions={versionLists.get(selectedResource.module) ?? null}
+                issues={issues.filter(issue => issue.target === selectedResource.id)}
+                managed={linkManagedParameters(model, selectedResource.id)}
+                onChange={params => change(current => {
+                  if (!hasParameters(current)) return { ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, params } : resource) }
+                  const view = applySet(current, activeSet?.id, generated.parameters).resources.find(resource => resource.id === selectedResource.id)?.params ?? {}
+                  let next = current
+                  for (const name of Array.from(new Set([...Object.keys(view), ...Object.keys(params)]))) {
+                    if (JSON.stringify(view[name]) !== JSON.stringify(params[name])) {
+                      next = commitResourceParameter(next, selectedResource.id, name, params[name], activeSet?.id, {
+                        declared: generated.parameters,
+                        defaultOf: (resourceId, parameter) => { const owner = next.resources.find(item => item.id === resourceId); const details = owner ? schemaFor(owner) : undefined; return moduleDefault(details?.parameters.find(item => item.name === parameter)) },
+                      })
+                    }
+                  }
+                  return next
+                })}
+                onOutputs={outputs => change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, outputs } : resource) }))}
+                onRename={(id, deploymentName) => rename(selectedResource, id, deploymentName)}
+                onVersion={version => { ensureSchema(selectedResource.module, version); change(current => ({ ...current, resources: current.resources.map(resource => resource.id === selectedResource.id ? { ...resource, version } : resource) })) }}
+                onRemove={() => {
+                  if (!window.confirm(`Remove ${selectedResource.id} and its links from the canvas?`)) return
+                  change(current => {
+                    const gone = current.links.filter(link => link.source === selectedResource.id || link.target === selectedResource.id)
+                    const cleaned = gone.reduce((model, link) => removeLinkValues(model, link.id), removeResourceValues(current, selectedResource.id))
+                    return { ...cleaned, resources: current.resources.filter(resource => resource.id !== selectedResource.id), links: current.links.filter(link => link.source !== selectedResource.id && link.target !== selectedResource.id) }
+                  })
+                  setSelection(null)
+                }}
+                onClose={() => setSelection(null)}
+                onRetrySchema={() => ensureSchema(selectedResource.module, selectedResource.version)}
+              />
+            ) : selectedLink ? (
+              <LinkPanel
+                key={selectedLink.id}
+                link={viewLink ?? selectedLink}
+                model={viewModel}
+                parameterFileName={parametersOn ? activeSet?.name : undefined}
+                alternatives={alternativesFor(selectedLink)}
+                schemaFor={id => { const resource = model.resources.find(item => item.id === id); return resource ? schemaFor(resource) : undefined }}
+                issues={issues.filter(issue => issue.target === selectedLink.id)}
+                onChange={link => change(current => hasParameters(current) ? commitLink(current, link, activeSet?.id) : { ...current, links: current.links.map(item => item.id === selectedLink.id ? link : item) })}
+                onChangeRule={option => {
+                  const remaining = { ...model, links: model.links.filter(item => item.id !== selectedLink.id) }
+                  const link = createLink(remaining, option, schemaFor)
+                  if (link.rule === 'private-endpoint' && link.settings.dns.mode === 'create') ensureDnsVersion()
+                  change(current => ({ ...removeLinkValues(current, selectedLink.id), links: [...current.links.filter(item => item.id !== selectedLink.id), link] }))
+                  setSelection({ kind: 'link', id: link.id })
+                }}
+                onRemove={() => { change(current => ({ ...removeLinkValues(current, selectedLink.id), links: current.links.filter(item => item.id !== selectedLink.id) })); setSelection(null) }}
+                onClose={() => setSelection(null)}
+                onNeedDnsVersion={ensureDnsVersion}
+              />
+            ) : selection?.kind === 'custom' ? (
+              <div className="space-y-3">
+                <h4 className="flex items-center gap-2 font-semibold"><FileCode2 className="h-4 w-4" /> Custom Bicep</h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400">Bicep that the canvas does not manage is kept exactly as written and added after the generated modules. It can reference canvas resources by their identifiers.</p>
+                <label htmlFor="custom-code" className="sr-only">Custom Bicep</label>
+                <textarea id="custom-code" rows={20} spellCheck={false} value={model.customCode}
+                  onChange={event => { const customCode = event.target.value; change(current => ({ ...current, customCode })) }}
+                  className="w-full rounded-md border border-slate-300 bg-white p-2 font-mono text-xs dark:border-slate-600 dark:bg-slate-900" />
+                {issues.filter(issue => issue.target === 'custom').map((issue, index) => <p key={index} className="text-xs font-medium text-red-700 dark:text-red-400">{issue.message}</p>)}
+              </div>
+            ) : (
+              <div className="space-y-4 text-sm">
+                <h4 className="font-semibold">Design this group</h4>
+                <ol className="list-decimal space-y-2 pl-5 text-slate-600 dark:text-slate-300">
+                  <li>Choose <strong>Add resource</strong> to search all Azure Verified Modules and patterns.</li>
+                  <li>Select a card to fill in its required values. Advanced settings are optional.</li>
+                  <li>Drag from one card’s handle to another to link them.</li>
+                  <li>Choose <strong>Review and save</strong> to check the Bicep and open a pull request for an admin to approve.</li>
+                </ol>
+                {parametersOn && <ScopePanel model={model} onChange={change} />}
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs dark:border-slate-700 dark:bg-slate-900">
+                  <p className="font-semibold">Supported links</p>
+                  <p><span className="font-medium text-teal-700">Private endpoint</span>: Storage, Key Vault, App Service and other resources with private endpoint support, to a virtual network. Creates the subnet and private DNS zone if needed.</p>
+                  <p><span className="font-medium text-teal-700">VNet integration</span>: App Service or Function App to a virtual network, using a delegated subnet.</p>
+                  <p><span className="font-medium text-violet-700">Managed identity access</span>: a resource with a managed identity to a resource it needs access to, such as App Service to Key Vault.</p>
+                </div>
+              </div>
+            )}
+          </fieldset>
+        </div>
+      )}
 
       {parametersOn && activeSet && (
         <ParametersPanel model={model} groupPath={group.path} declared={generated.parameters} activeId={activeSet.id} disabled={busy} problems={problemSets}

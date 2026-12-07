@@ -82,6 +82,22 @@ canvas to switch parameter files, and **New parameter file** to add one. See
 Groups saved before this feature keep their inline values until you choose **Upgrade to
 parameters**.
 
+## Canvas and code
+
+The **Canvas | Code** switch above the canvas shows the group's files as code.
+
+* **Template.** The modules, parameters and outputs the canvas generates are shown read-only; change them on the canvas.
+  The **Custom Bicep** box is the code you write yourself. It is kept exactly as written and added after the generated
+  modules, and it can use the canvas resources by their identifiers. A group imported from hand-written Bicep has
+  all of its code here.
+* **Parameter files.** Each file is shown as it will be saved. Edit it as text and choose **Apply to design**: plain values
+  (text, whole numbers, true or false, lists and objects) go back into the design, and anything that cannot be applied,
+  such as an expression or a name the template does not declare, is listed with the reason. The file is regenerated from
+  the design, so comments and ordering are not kept.
+
+Code you have typed is a draft until you apply it; **Review and save** waits for that, and switching back to the canvas asks
+before discarding a draft. The canvas-only buttons (Add resource, Auto-arrange, Ask AI) are off in code view.
+
 ## Existing Bicep
 
 Groups without a canvas file are imported when opened. Modules previously added with the

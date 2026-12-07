@@ -18,7 +18,8 @@ export interface OrganizationMember { userId: string; displayName: string; role:
 export interface ProjectMember { userId: string; displayName: string; role: ProjectRole; owner: boolean; addedAt: string }
 // The organization's central landing zone: a project whose repository is the organization's landing zone link, not a project link.
 export interface LandingZoneProject { id: string; name: string; organizationId: string; organizationName: string; role: ProjectRole; owner: boolean }
-export interface AccessibleProject extends Project { role: ProjectRole; owner: boolean; organizationId: string; organizationName: string }
+export type ProjectKind = 'standard' | 'landing-zone'
+export interface AccessibleProject extends Project { kind: ProjectKind; role: ProjectRole; owner: boolean; organizationId: string; organizationName: string }
 
 const inviteTtlMs = 72 * 60 * 60 * 1000
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
@@ -111,7 +112,7 @@ export class ProjectStore {
   list(userId: string): Project[] {
     return this.db.prepare(`
       SELECT id, name, description, created_at AS createdAt
-      FROM projects WHERE user_id = ? AND kind = 'standard' ORDER BY created_at DESC, id
+      FROM projects WHERE user_id = ? ORDER BY created_at DESC, id
     `).all(userId) as Project[]
   }
 
@@ -151,23 +152,23 @@ export class ProjectStore {
 
   access(userId: string, projectId: string): AccessibleProject | undefined {
     const project = this.db.prepare(`
-      SELECT p.id, p.name, p.description, p.created_at AS createdAt, p.user_id AS ownerId, p.org_id AS organizationId, o.name AS organizationName
-      FROM projects p JOIN organizations o ON o.id = p.org_id WHERE p.id = ? AND p.kind = 'standard'
-    `).get(projectId) as (Project & { ownerId: string; organizationId: string; organizationName: string }) | undefined
+      SELECT p.id, p.name, p.description, p.created_at AS createdAt, p.user_id AS ownerId, p.org_id AS organizationId, o.name AS organizationName, p.kind
+      FROM projects p JOIN organizations o ON o.id = p.org_id WHERE p.id = ?
+    `).get(projectId) as (Project & { ownerId: string; organizationId: string; organizationName: string; kind: ProjectKind }) | undefined
     const role = project ? this.role(userId, projectId) : null
     if (!project || !role) return undefined
-    return { id: project.id, name: project.name, description: project.description, createdAt: project.createdAt, role, owner: project.ownerId === userId, organizationId: project.organizationId, organizationName: project.organizationName }
+    return { id: project.id, name: project.name, description: project.description, createdAt: project.createdAt, kind: project.kind, role, owner: project.ownerId === userId, organizationId: project.organizationId, organizationName: project.organizationName }
   }
 
   listAccessible(userId: string): AccessibleProject[] {
     const rows = this.db.prepare(`
-      SELECT p.id, p.name, p.description, p.created_at AS createdAt, p.org_id AS organizationId, o.name AS organizationName,
+      SELECT p.id, p.name, p.description, p.created_at AS createdAt, p.kind, p.org_id AS organizationId, o.name AS organizationName,
         CASE WHEN p.user_id = @user OR om.role IN ('owner', 'admin') THEN 'admin' ELSE m.role END AS role, p.user_id = @user AS owner
       FROM projects p
       JOIN organizations o ON o.id = p.org_id
       LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = @user
       LEFT JOIN organization_members om ON om.organization_id = p.org_id AND om.user_id = @user
-      WHERE p.kind = 'standard' AND (p.user_id = @user OR m.user_id = @user OR om.role IN ('owner', 'admin')) ORDER BY o.name, p.created_at DESC, p.id
+      WHERE p.user_id = @user OR m.user_id = @user OR om.role IN ('owner', 'admin') ORDER BY o.name, p.created_at DESC, p.id
     `).all({ user: userId }) as Array<Omit<AccessibleProject, 'owner'> & { owner: number }>
     return rows.map(row => ({ ...row, owner: row.owner === 1 }))
   }
@@ -360,7 +361,7 @@ export class ProjectStore {
 
   /** The organisation's own projects, used to show where a project sits. */
   projectsOfOrganization(organizationId: string): Array<{ id: string; name: string }> {
-    return this.db.prepare("SELECT id, name FROM projects WHERE org_id = ? AND kind = 'standard' ORDER BY name").all(organizationId) as Array<{ id: string; name: string }>
+    return this.db.prepare("SELECT id, name FROM projects WHERE org_id = ? ORDER BY name").all(organizationId) as Array<{ id: string; name: string }>
   }
 
   // The landing zone is one project per organization, created by an owner. People reach it as project members;
@@ -372,6 +373,10 @@ export class ProjectStore {
     this.db.prepare("INSERT INTO projects (id, user_id, name, description, created_at, org_id, kind) VALUES (?, ?, ?, '', ?, ?, 'landing-zone')")
       .run(id, userId, name, new Date().toISOString(), organizationId)
     return this.landingZone(userId, id) as LandingZoneProject
+  }
+
+  isLandingZone(projectId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM projects WHERE id = ? AND kind = 'landing-zone'").get(projectId)
   }
 
   landingZoneOf(organizationId: string): { id: string; name: string } | undefined {

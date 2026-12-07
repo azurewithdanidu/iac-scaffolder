@@ -117,7 +117,7 @@ export function SettingsWorkspace({ project }: { project: AccessibleProject }) {
 
         {isAdmin && <section aria-labelledby="repository-heading" className="mt-6 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <h2 id="repository-heading" className="text-lg font-semibold">Repository</h2>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Connect GitHub and choose where this project’s IaC groups are stored.</p>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{project.kind === 'landing-zone' ? 'The landing zone repository is linked by an organization owner on the organization page.' : 'Connect GitHub and choose where this project’s IaC groups are stored.'}</p>
           <Link href={`/projects/${project.id}/repository`} className="mt-4 inline-flex h-10 items-center rounded-md border border-slate-300 px-4 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">Manage repository</Link>
         </section>}
 
@@ -141,7 +141,7 @@ export function SettingsWorkspace({ project }: { project: AccessibleProject }) {
           )}
         </section>
 
-        {project.owner && <section aria-labelledby="danger-heading" className="mt-6 rounded-xl border border-red-200 bg-white p-6 dark:border-red-900 dark:bg-slate-900">
+        {project.owner && project.kind === 'standard' && <section aria-labelledby="danger-heading" className="mt-6 rounded-xl border border-red-200 bg-white p-6 dark:border-red-900 dark:bg-slate-900">
           <h2 id="danger-heading" className="text-lg font-semibold text-red-700 dark:text-red-400">Delete project</h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Removes this project, its repository link and AI sharing settings from CloudBlueprint. The GitHub repository, its branches and pull requests are not changed, and nothing in Azure is touched.</p>
           <label htmlFor="delete-confirm" className="mt-4 block text-sm font-medium">Type <span className="font-mono">{saved.name}</span> to confirm</label>

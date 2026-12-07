@@ -1,16 +1,15 @@
 import { randomBytes } from 'crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { parseBicepParam } from '../canvas/bicepparam'
 import { jsonValueSchema } from '../canvas/model'
-import { indexTree, maxIacFileBytes, textFromBlob, validatePathAncestors } from '../github/api'
+import { indexTree, maxIacFileBytes, validatePathAncestors } from '../github/api'
 import { GitHubApiError, type GitHubClient } from '../github/client'
 import type { GitHubConfig } from '../github/config'
 import type { GitHubStore } from '../github/store'
 import { decideSubmission, pullDecisionSchema, submissionList } from '../github/submissions'
 import type { LandingZoneProject, Organization, OrganizationRole, OrganizationSummary } from '../project-store'
 import { applyParameterEdits } from './parameter-edit'
-import { parseTemplate, templateOf } from './template'
+import { isParameterFilePath, loadLandingZone, readText, regular } from './model'
 
 interface LandingZoneProjects {
   organization(organizationId: string): Organization | undefined
@@ -37,30 +36,6 @@ const saveSchema = z.object({
   }).strict()).min(1).max(20),
 }).strict()
 
-// Parameter files are the only files the landing zone writes. Templates, canvases and everything else are refused by path.
-const parameterFilePattern = /^(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.bicepparam$/
-export const isParameterFilePath = (path: string) => path.length <= 1024 && parameterFilePattern.test(path) && path.split('/').every(part => part !== '.' && part !== '..')
-
-const maxFiles = 150
-const maxTemplates = 80
-const maxFileBytes = 256 * 1024
-const regular = (entry: { type: string; mode: string }) => entry.type === 'blob' && (entry.mode === '100644' || entry.mode === '100755')
-
-// Blobs are addressed by their hash, so a repository's file never changes under the same key.
-const blobCache = new Map<string, string>()
-
-async function mapLimited<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length)
-  let next = 0
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++
-      results[index] = await work(items[index])
-    }
-  }))
-  return results
-}
-
 export function createLandingZoneHandlers(dependencies: {
   identity: () => Promise<{ id: string; name?: string | null } | null>
   config: () => GitHubConfig | null
@@ -80,16 +55,17 @@ export function createLandingZoneHandlers(dependencies: {
   // an organization that was linked before that: the owner who linked it creates it, or else the owner who asks.
   function ensureProject(organizationId: string, actingUserId: string): { id: string; name: string } | undefined {
     const projects = dependencies.projects()
-    const existing = projects.landingZoneOf(organizationId)
-    if (existing) return existing
     const link = dependencies.github().getLandingZoneLink(organizationId)
-    if (!link) return undefined
-    for (const userId of Array.from(new Set([link.userId, actingUserId]))) {
+    if (!link) return projects.landingZoneOf(organizationId)
+    let project = projects.landingZoneOf(organizationId)
+    for (const userId of project ? [] : Array.from(new Set([link.userId, actingUserId]))) {
       const created = projects.createLandingZoneProject(userId, organizationId, 'Landing zone')
-      if (typeof created === 'object') return { id: created.id, name: created.name }
-      if (created === 'exists') return projects.landingZoneOf(organizationId)
+      if (typeof created === 'object') { project = { id: created.id, name: created.name }; break }
+      if (created === 'exists') { project = projects.landingZoneOf(organizationId); break }
     }
-    return undefined
+    // The project's own repository link always follows the organization's link, including after the repository was changed.
+    if (project) dependencies.github().syncLandingZoneProject(organizationId, project.id)
+    return project
   }
 
   async function authorize(request: Request, write: boolean) {
@@ -137,27 +113,23 @@ export function createLandingZoneHandlers(dependencies: {
     return { project, link, client, repository, role: project.role }
   }
 
-  async function readText(client: GitHubClient, repositoryId: number, fullName: string, entry: { sha: string; size?: number }) {
-    const key = `${repositoryId}:${entry.sha}`
-    const cached = blobCache.get(key)
-    if (cached !== undefined) return cached
-    const blob = await client.iacBlob(fullName, entry.sha)
-    if (blob.sha !== entry.sha || blob.content.length !== entry.size) throw new GitHubApiError(502, 'GitHub returned inconsistent file contents.')
-    const text = textFromBlob(blob.content)
-    if (blobCache.size >= 1000) blobCache.delete(blobCache.keys().next().value as string)
-    blobCache.set(key, text)
-    return text
-  }
-
   return {
+    // The project and repository of a landing zone for someone who may open it, or the response that says why not. The assistant uses this.
+    access: (userId: string, projectId: string) => landingZoneContext(userId, projectId, 'member'),
+
+    // Owners and admins of an organization with a linked landing zone repository always have its landing zone project, so one that is missing
+    // (the repository was linked before projects were created automatically) is created now. Called wherever projects are listed.
+    ensureForUser(userId: string) {
+      for (const organization of dependencies.projects().organizations(userId)) {
+        if (!organization.personal && (organization.role === 'owner' || organization.role === 'admin')) ensureProject(organization.id, userId)
+      }
+    },
+
     // Which landing zones the person can open. It reads only CloudBlueprint's own data, so it works before GitHub is configured.
     async list() {
       const user = await dependencies.identity()
       if (!user) return NextResponse.json({ error: 'Please sign in first.' }, { status: 401 })
-      // Owners and admins of a linked organization always have its landing zone, so one that is missing is created now.
-      for (const organization of dependencies.projects().organizations(user.id)) {
-        if (!organization.personal && (organization.role === 'owner' || organization.role === 'admin')) ensureProject(organization.id, user.id)
-      }
+      this.ensureForUser(user.id)
       return NextResponse.json({ landingZones: dependencies.projects().landingZones(user.id) }, { headers: noStore })
     },
 
@@ -237,42 +209,18 @@ export function createLandingZoneHandlers(dependencies: {
         const context = await landingZoneContext(auth.user.id, projectId, 'member')
         if (context.response) return context.response
         const { fullName, id: repositoryId } = context.repository
-        const tree = await context.client.iacTree(fullName)
-        const entries = tree.entries.filter(regular)
-        const index = indexTree(tree.entries)
-        const files = entries.filter(entry => isParameterFilePath(entry.path) && entry.size !== undefined && entry.size <= maxFileBytes).sort((left, right) => left.path.localeCompare(right.path))
-        const shown = files.slice(0, maxFiles)
-        const parsedFiles = await mapLimited(shown, 8, async entry => {
-          try {
-            const parsed = parseBicepParam(await readText(context.client, repositoryId, fullName, entry))
-            return { entry, parsed, template: templateOf(entry.path, parsed.using), error: null as string | null }
-          } catch (error) {
-            if (error instanceof GitHubApiError && error.status !== 422) throw error
-            return { entry, parsed: null, template: null, error: 'This file could not be read.' }
-          }
-        })
-        const templatePaths = Array.from(new Set(parsedFiles.flatMap(file => file.template ? [file.template] : [])))
-          .filter(path => { const entry = index.get(path); return !!entry && regular(entry) && entry.size !== undefined && entry.size <= maxFileBytes })
-        const templates = await mapLimited(templatePaths.slice(0, maxTemplates), 8, async path => {
-          const entry = index.get(path) as { sha: string; size?: number }
-          try {
-            return { path, sha: entry.sha, ...parseTemplate(await readText(context.client, repositoryId, fullName, entry)) }
-          } catch {
-            return { path, sha: entry.sha, components: [], parameters: [] }
-          }
-        })
-        const declared = new Map(templates.map(template => [template.path, new Map(template.parameters.map(parameter => [parameter.name, parameter]))]))
+        const model = await loadLandingZone(context.client, context.repository)
         return NextResponse.json({
           project: { id: context.project.id, name: context.project.name, role: context.role },
-          repository: { fullName, branch: tree.branch, repositoryId, installationId: context.link.installationId },
-          empty: !tree.head,
-          truncated: files.length > shown.length || templatePaths.length > maxTemplates,
-          templates: templates.map(({ path, sha, components, parameters }) => ({ path, sha, components, parameters })),
-          files: parsedFiles.map(({ entry, parsed, template, error }) => ({
+          repository: { fullName, branch: model.tree.branch, repositoryId, installationId: context.link.installationId },
+          empty: !model.tree.head,
+          truncated: model.truncated,
+          templates: model.templates.map(({ path, sha, components, parameters }) => ({ path, sha, components, parameters })),
+          files: model.files.map(({ entry, parsed, template, error }) => ({
             path: entry.path, sha: entry.sha, template, using: parsed?.using ?? null, error,
             params: parsed ? [
-              ...Object.entries(parsed.params).map(([name, value]) => ({ name, value, editable: true, declared: (template && declared.get(template)?.get(name)) || null })),
-              ...parsed.unsupported.map(item => ({ name: item.name, value: null, editable: false, reason: item.reason, declared: (template && declared.get(template)?.get(item.name)) || null })),
+              ...Object.entries(parsed.params).map(([name, value]) => ({ name, value, editable: true, declared: (template && model.declared.get(template)?.get(name)) || null })),
+              ...parsed.unsupported.map(item => ({ name: item.name, value: null, editable: false, reason: item.reason, declared: (template && model.declared.get(template)?.get(item.name)) || null })),
             ] : [],
           })),
         }, { headers: noStore })
