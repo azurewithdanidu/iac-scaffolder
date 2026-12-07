@@ -89,7 +89,8 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
   const [activeSetId, setActiveSetId] = useState(initial.model.parameterSets?.[0]?.id ?? '')
   const [handledOutside, setHandledOutside] = useState<Set<string>>(new Set())
 
-  const generated = useMemo(() => generateBicep(model, { schemaFor: resource => schemas.get(schemaKey(resource.module, resource.version)) }), [model, schemas])
+  const fileName = group.path.slice(group.path.lastIndexOf('/') + 1)
+  const generated = useMemo(() => generateBicep(model, { groupPath: group.path, schemaFor: resource => schemas.get(schemaKey(resource.module, resource.version)) }), [model, schemas, group.path])
   const parametersOn = hasParameters(model)
   const activeSet = model.parameterSets?.find(set => set.id === activeSetId) ?? model.parameterSets?.[0]
   const viewModel = useMemo(() => applySet(model, activeSet?.id, generated.parameters), [model, activeSet?.id, generated.parameters])
@@ -352,7 +353,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
 
       {initial.drift === 'changed' && !driftAccepted && (
         <div role="alert" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
-          <p className="flex items-center gap-2 font-semibold"><AlertTriangle className="h-4 w-4" /> main.bicep changed outside CloudBlueprint</p>
+          <p className="flex items-center gap-2 font-semibold"><AlertTriangle className="h-4 w-4" /> {fileName} changed outside CloudBlueprint</p>
           <p className="mt-1">The file on {group.branch} no longer matches what this canvas last generated. Choose which version to continue from. The review shows exactly what will change before anything is saved.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button type="button" size="sm" onClick={() => setDriftAccepted(true)}>Keep the canvas design</Button>
@@ -361,8 +362,8 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
               setModel(imported.model)
               setSelection(null)
               setDriftAccepted(true)
-              setNotice(`Started from the current main.bicep. ${imported.imported} resources were placed on the canvas; the rest is kept as custom Bicep.`)
-            }}>Start from current main.bicep</Button>
+              setNotice(`Started from the current ${fileName}. ${imported.imported} resources were placed on the canvas; the rest is kept as custom Bicep.`)
+            }}>Start from current {fileName}</Button>
           </div>
         </div>
       )}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { generateBicep } from '../src/lib/canvas/generate'
-import { newCanvas, parameterFilePath, canvasSchema, type CanvasModel, type CanvasResource } from '../src/lib/canvas/model'
+import { newCanvas, parameterFilePath, parameterTemplateReference, groupDisplayName, canvasSchema, type CanvasModel, type CanvasResource } from '../src/lib/canvas/model'
 import {
   addParameterSet, applySet, commitLink, commitResourceParameter, deleteParameterSet, flattenValue, makePrimary, mapLeaves, removeResourceValues, renameResourceValues,
 } from '../src/lib/canvas/parameters'
@@ -57,6 +57,15 @@ test('the template declares parameters, variables and outputs and the parameter 
   assert.match(file.content, /param peStorageSubnetAddressPrefix = '10\.1\.2\.0\/24'/)
   assert.equal(parameterFilePath('infra/net/main.bicep', 'prod'), 'infra/net/parameters/prod.bicepparam')
   assert.equal(parameterFilePath('main.bicep', 'prod'), 'parameters/prod.bicepparam')
+  // Any other template keeps its files in a folder named after it, so groups in one folder never share a file.
+  assert.equal(parameterFilePath('infra/network.bicep', 'prod'), 'infra/parameters/network/prod.bicepparam')
+  assert.equal(parameterFilePath('network.bicep', 'prod'), 'parameters/network/prod.bicepparam')
+  assert.equal(parameterTemplateReference('infra/main.bicep'), '../main.bicep')
+  assert.equal(parameterTemplateReference('infra/network.bicep'), '../../network.bicep')
+  assert.match(generateBicep(design(), { groupPath: 'infra/network.bicep' }).parameterFiles[0].content, /^using '\.\.\/\.\.\/network\.bicep'$/m)
+  assert.equal(groupDisplayName('infra/network.bicep'), 'network')
+  assert.equal(groupDisplayName('infra/net/main.bicep'), 'net')
+  assert.equal(groupDisplayName('main.bicep'), 'Main group')
 })
 
 test('groups without parameter sets keep their inline Bicep', () => {

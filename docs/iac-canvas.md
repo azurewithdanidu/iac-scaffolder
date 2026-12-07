@@ -5,9 +5,15 @@ description: Build Bicep IaC groups visually from Azure Verified Modules, link r
 
 ## Overview
 
-Each `main.bicep` file in a linked repository is an IaC group. Open a group to design it on a
-canvas. CloudBlueprint generates `main.bicep` from the canvas and saves both files through a new
-branch and pull request. Nothing is deployed.
+An IaC group is one Bicep template in a linked repository, and the group's name is the file name:
+a group called `network` is `network.bicep`. Open a group to design it on a canvas. CloudBlueprint
+generates the template from the canvas and saves it, with its canvas and parameter files, through a
+new branch and pull request. Nothing is deployed.
+
+Every `main.bicep` is listed as a group, and so is every other Bicep file CloudBlueprint has saved
+a canvas for. Other Bicep files, such as modules, are not listed. To create a group, enter its name and a folder: the name `network` in the folder `infrastructure` is the file
+`infrastructure/network.bicep`. If a file already exists at that path, it is opened instead and its
+Bicep is kept as custom Bicep.
 
 ## Add resources
 
@@ -82,7 +88,7 @@ Groups without a canvas file are imported when opened. Modules previously added 
 CloudBlueprint form appear as cards. All other Bicep is kept exactly as written on a
 **Custom Bicep** card and added after the generated modules.
 
-The canvas file records a hash of the `main.bicep` it generated. If `main.bicep` is later edited
+The canvas file records a hash of the template it generated. If the template is later edited
 outside CloudBlueprint, the group warns you and lets you keep the canvas design or start again
 from the current file.
 
@@ -105,7 +111,7 @@ repository or pipeline instead.
 Checking also compiles every parameter file against the template with `bicep build-params`, using
 placeholder values for secure parameters.
 
-**Review and save** shows the line changes to `main.bicep` and to each parameter file, including
+**Review and save** shows the line changes to the template and to each parameter file, including
 new and deleted files. Saving opens a pull request and does nothing else: CloudBlueprint never
 commits to the default branch. It creates a branch named `cloudblueprint/<group>-<timestamp>` with
 `main.bicep`, the parameter files and `.cloudblueprint/groups/<path>.canvas.json`, then opens a
@@ -124,7 +130,8 @@ A project admin approves the pull request under **Changes for review** on the pr
 * The canvas shows the default branch. Changes appear after their pull request is merged, and
   each save opens a new pull request with the complete design.
 * Compilation does not check Azure permissions, quotas, naming availability, or what-if results.
-* Subscription-scope deployments and outputs declared on the canvas are not supported yet. Use
-  custom Bicep for them.
+* Subscription scope places modules in resource groups that already exist, and only for groups that use
+  parameters. Creating resource groups and other subscription-level resources, such as policy and role
+  assignments, is not supported; use custom Bicep for them.
 * Link rules cover the scenarios above. Other connections can be added as custom Bicep or module
   parameters.

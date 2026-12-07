@@ -3,6 +3,8 @@ import type { JsonValue } from './model'
 export interface ParsedParameterFile {
   using?: string
   params: Record<string, JsonValue>
+  // Where each editable value sits in the text, so one value can be replaced without touching the rest of the file.
+  ranges: Record<string, { start: number; end: number }>
   // Parameters whose value is an expression, function call or other construct the canvas cannot edit.
   unsupported: Array<{ name: string; reason: string }>
 }
@@ -14,7 +16,7 @@ const escapes: Record<string, string> = { n: '\n', r: '\r', t: '\t', '\\': '\\',
 // Reads the literal subset of .bicepparam that CloudBlueprint writes: strings, whole numbers, booleans,
 // null, arrays and objects. Anything else is reported rather than guessed at.
 export function parseBicepParam(text: string): ParsedParameterFile {
-  const result: ParsedParameterFile = { params: {}, unsupported: [] }
+  const result: ParsedParameterFile = { params: {}, ranges: {}, unsupported: [] }
   const length = text.length
   let pos = 0
 
@@ -171,9 +173,13 @@ export function parseBicepParam(text: string): ParsedParameterFile {
     const name = declaration[1]
     pos += declaration[0].length
     try {
+      skipSpace(true)
+      const valueStart = pos
       const value = readValue()
+      const valueEnd = pos
       endOfValue()
       result.params[name] = value
+      result.ranges[name] = { start: valueStart, end: valueEnd }
     } catch (error) {
       if (!(error instanceof Unsupported)) throw error
       result.unsupported.push({ name, reason: error.message })

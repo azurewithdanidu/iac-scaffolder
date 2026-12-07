@@ -5,7 +5,10 @@ description: How CloudBlueprint turns a canvas into a reusable Bicep template wi
 
 ## What is generated
 
-For a group at `infra/main.bicep`, CloudBlueprint saves:
+For a group at `infra/main.bicep`, CloudBlueprint saves the files below. A group named after
+another file, such as `infra/network.bicep`, keeps its parameter files in a folder of its own,
+`infra/parameters/network/<name>.bicepparam`, whose files start with `using '../../network.bicep'`,
+so groups in the same folder never share a parameter file.
 
 | File | Purpose |
 |------|---------|
@@ -100,7 +103,8 @@ to keep the canvas design or start again from the current file.
 
 ## Limitations
 
-* Template scope is the resource group.
+* Template scope is the resource group, or the subscription with existing resource groups (see
+  [Deployment scope](./iac-canvas.md#deployment-scope)). Resource groups are not created.
 * Typed validation of nested objects is weaker than inline values, because each parameter is a
   plain `object` or `array`. CloudBlueprint checks types against the module, and **Check Bicep**
   compiles every file.

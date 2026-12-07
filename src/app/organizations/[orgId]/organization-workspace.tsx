@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { Organization, OrganizationMember, OrganizationRole } from '@/lib/project-store'
 import { AppShell } from '@/components/app-shell'
+import { LandingZoneSection } from './landing-zone-section'
 
 const roleNames: Record<OrganizationRole, string> = { owner: 'Owner', admin: 'Admin', member: 'Member' }
 const card = 'mt-6 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900'
@@ -111,6 +112,8 @@ export function OrganizationWorkspace({ organization, role }: { organization: Or
             )}
           </section>
         )}
+
+        {isAdmin && !organization.personal && <LandingZoneSection organizationId={organization.id} />}
 
         <section aria-labelledby="org-members" className={card}>
           <h2 id="org-members" className="text-lg font-semibold">People</h2>

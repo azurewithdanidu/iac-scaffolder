@@ -3,9 +3,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { ModuleSchema } from '../avm/schema'
 import { generateBicep } from '../canvas/generate'
-import { canvasPath, canvasSchema, parameterFileDirectory, parameterFilePath, serializeCanvas } from '../canvas/model'
+import { canvasPath, canvasSchema, groupFileNamePattern, parameterFileDirectory, parameterFilePath, serializeCanvas } from '../canvas/model'
 import { GitHubApiError, GitHubClient } from './client'
 import type { GitHubConfig } from './config'
+import { decideSubmission, pullDecisionSchema, submissionList } from './submissions'
 import type { GitHubStore } from './store'
 
 const linkSchema = z.object({
@@ -29,20 +30,14 @@ const iacWriteSchema = z.object({
   installationId: z.number().int().positive().safe(),
   branch: z.string().min(1).max(1024),
 }).strict()
-const pullDecisionSchema = z.object({
-  projectId: z.string().uuid(),
-  number: z.number().int().positive().safe(),
-  action: z.enum(['merge', 'reject']),
-  headSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
-}).strict()
-const maxIacFileBytes = 1024 * 1024
+export const maxIacFileBytes = 1024 * 1024
 
 function validIacPath(path: string): boolean {
   if (!path || path.length > 1024 || path.startsWith('/') || path.endsWith('/') ||
       path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) return false
   const parts = path.split('/')
   if (!parts.length || !parts.every(part => part.length > 0 && part !== '.' && part !== '..') ||
-      parts[parts.length - 1] !== 'main.bicep') return false
+      !groupFileNamePattern.test(parts[parts.length - 1])) return false
   try {
     parts.forEach(part => encodeURIComponent(part))
     return true
@@ -51,24 +46,25 @@ function validIacPath(path: string): boolean {
   }
 }
 
-const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
+export const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
 
 function branchName(path: string): string {
-  const group = path === 'main.bicep' ? 'root' : path.slice(0, -'/main.bicep'.length)
+  // infra/network.bicep becomes infra-network, infra/main.bicep becomes infra and a root main.bicep becomes root.
+  const group = path.replace(/\.bicep$/, '').replace(/(^|\/)main$/, '') || 'root'
   const slug = group.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'group'
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
   return `cloudblueprint/${slug}-${stamp}-${randomBytes(2).toString('hex')}`
 }
 
-function textFromBlob(content: Buffer): string {
+export function textFromBlob(content: Buffer): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(content)
   } catch {
-    throw new GitHubApiError(422, 'The selected main.bicep file is not valid UTF-8 text.')
+    throw new GitHubApiError(422, 'The selected Bicep file is not valid UTF-8 text.')
   }
 }
 
-function indexTree<T extends { path: string }>(entries: T[]): Map<string, T> {
+export function indexTree<T extends { path: string }>(entries: T[]): Map<string, T> {
   const index = new Map<string, T>()
   for (const entry of entries) {
     if (index.has(entry.path)) throw new GitHubApiError(502, 'GitHub returned duplicate paths in the repository tree.')
@@ -77,7 +73,7 @@ function indexTree<T extends { path: string }>(entries: T[]): Map<string, T> {
   return index
 }
 
-function validatePathAncestors(entries: Map<string, { type: string; mode: string }>, path: string) {
+export function validatePathAncestors(entries: Map<string, { type: string; mode: string }>, path: string) {
   const segments = path.split('/')
   for (let index = 1; index < segments.length; index++) {
     const ancestor = segments.slice(0, index).join('/')
@@ -276,31 +272,10 @@ export function createGitHubHandlers(dependencies: {
           try { body = await request.json() } catch { body = null }
           const parsed = pullDecisionSchema.safeParse(body)
           if (!parsed.success) return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
-          const { projectId, number, action, headSha } = parsed.data
+          const { projectId } = parsed.data
           const context = await linkedRepository(auth.user.id, projectId, auth.config, 'admin')
           if (context.response) return context.response
-          const submission = store.getSubmission(projectId, number)
-          if (!submission) return NextResponse.json({ error: 'This pull request was not submitted through CloudBlueprint.' }, { status: 404 })
-          if (submission.status !== 'open') return NextResponse.json({ error: 'This pull request has already been decided.' }, { status: 409 })
-          const pull = await context.client.getPull(context.repository.fullName, number)
-          if (!pull) return NextResponse.json({ error: 'The pull request no longer exists on GitHub.' }, { status: 404 })
-          if (pull.state !== 'open' || pull.head.ref !== submission.branch) {
-            store.decideSubmission(projectId, number, pull.merged ? 'merged' : 'closed', auth.user.id, 'GitHub')
-            return NextResponse.json({ error: 'This pull request was already closed on GitHub. Reload to see its status.' }, { status: 409 })
-          }
-          const name = auth.user.name || 'Project admin'
-          if (action === 'merge') {
-            if (!headSha || headSha.toLowerCase() !== pull.head.sha.toLowerCase()) {
-              return NextResponse.json({ error: 'The pull request changed after you reviewed it. Reload and review it again.' }, { status: 409 })
-            }
-            await context.client.mergePull(context.repository.fullName, number, pull.head.sha)
-            store.decideSubmission(projectId, number, 'merged', auth.user.id, name)
-          } else {
-            await context.client.closePull(context.repository.fullName, number)
-            store.decideSubmission(projectId, number, 'rejected', auth.user.id, name)
-          }
-          await context.client.deleteBranch(context.repository.fullName, submission.branch).catch(() => false)
-          return NextResponse.json({ status: action === 'merge' ? 'merged' : 'rejected' }, { headers: noCache })
+          return await decideSubmission(store, context, { id: auth.user.id, name: auth.user.name }, parsed.data)
         }
 
         if (request.method !== 'GET') return NextResponse.json({ error: 'Method not allowed.' }, { status: 405 })
@@ -308,17 +283,7 @@ export function createGitHubHandlers(dependencies: {
         if (!z.string().uuid().safeParse(projectId).success) return NextResponse.json({ error: 'Invalid project.' }, { status: 400 })
         const context = await linkedRepository(auth.user.id, projectId, auth.config)
         if (context.response) return context.response
-        const submissions = await Promise.all(store.listSubmissions(projectId).map(async submission => {
-          const base = { ...submission, url: `https://github.com/${context.repository.fullName}/pull/${submission.number}`, headSha: null as string | null, title: null as string | null, mergeable: null as boolean | null }
-          if (submission.status !== 'open') return base
-          const pull = await context.client.getPull(context.repository.fullName, submission.number)
-          if (!pull || pull.state === 'closed') {
-            store.decideSubmission(projectId, submission.number, pull?.merged ? 'merged' : 'closed', auth.user.id, 'GitHub')
-            return { ...base, status: (pull?.merged ? 'merged' : 'closed') as typeof submission.status, decidedByName: 'GitHub' }
-          }
-          return { ...base, url: pull.html_url, headSha: pull.head.sha, title: pull.title, mergeable: pull.mergeable_state === 'clean' || pull.mergeable_state === 'unstable' || pull.mergeable_state === 'has_hooks' }
-        }))
-        return NextResponse.json({ canDecide: context.role === 'admin', repository: context.repository.fullName, submissions }, { headers: noCache })
+        return NextResponse.json(await submissionList(store, context, projectId, auth.user.id), { headers: noCache })
       } catch (error) {
         return fail(error)
       }
@@ -338,7 +303,7 @@ export function createGitHubHandlers(dependencies: {
           try { body = await request.json() } catch { return NextResponse.json({ error: 'Invalid request.' }, { status: 400 }) }
           const parsed = iacWriteSchema.safeParse(body)
           if (!parsed.success || !validIacPath(parsed.data.path)) {
-            return NextResponse.json({ error: 'Provide a valid repository-relative main.bicep path and canvas design.' }, { status: 400 })
+            return NextResponse.json({ error: 'Provide a valid repository-relative .bicep path and canvas design.' }, { status: 400 })
           }
           if (url.searchParams.has('projectId') || url.searchParams.has('path')) {
             return NextResponse.json({ error: 'Pass projectId and path in the request body.' }, { status: 400 })
@@ -351,7 +316,7 @@ export function createGitHubHandlers(dependencies: {
               try { schemas.set(`${resource.module}@${resource.version}`, await (dependencies.schema as NonNullable<typeof dependencies.schema>)(resource.module, resource.version)) } catch { /* reported by the strict generator */ }
             }))
           }
-          const generated = generateBicep(design.data, dependencies.schema ? { schemaFor: resource => schemas.get(`${resource.module}@${resource.version}`), strict: true } : {})
+          const generated = generateBicep(design.data, { groupPath: parsed.data.path, ...(dependencies.schema ? { schemaFor: resource => schemas.get(`${resource.module}@${resource.version}`), strict: true } : {}) })
           if (generated.issues.length) {
             return NextResponse.json({ error: `Fix the canvas before saving: ${generated.issues[0].message}`, issues: generated.issues }, { status: 422 })
           }
@@ -437,18 +402,22 @@ export function createGitHubHandlers(dependencies: {
         }
         const paths = url.searchParams.getAll('path')
         if (paths.length > 1 || (paths.length === 1 && !validIacPath(paths[0]))) {
-          return NextResponse.json({ error: 'Invalid repository-relative main.bicep path.' }, { status: 400 })
+          return NextResponse.json({ error: 'Invalid repository-relative .bicep path.' }, { status: 400 })
         }
         const context = await linkedRepository(auth.user.id, projectIds[0], auth.config)
         if (context.response) return context.response
         const tree = await context.client.iacTree(context.repository.fullName)
         const index = indexTree(tree.entries)
         if (paths.length === 0) {
-          const groups = tree.entries.filter(entry => entry.path.slice(entry.path.lastIndexOf('/') + 1) === 'main.bicep').map(entry => {
+          // A group is a main.bicep or a Bicep file CloudBlueprint saved a canvas for. Other Bicep files, such as modules, are not listed.
+          const groups = tree.entries.filter(entry => {
+            const file = entry.path.slice(entry.path.lastIndexOf('/') + 1)
+            return file === 'main.bicep' || (groupFileNamePattern.test(file) && index.has(canvasPath(entry.path)))
+          }).map(entry => {
             if (!validIacPath(entry.path)) throw new GitHubApiError(502, 'GitHub returned an invalid IaC file path.')
             validatePathAncestors(index, entry.path)
             if (entry.type !== 'blob' || (entry.mode !== '100644' && entry.mode !== '100755')) {
-              throw new GitHubApiError(422, 'Symlinks and non-regular main.bicep entries are not supported.')
+              throw new GitHubApiError(422, 'Symlinks and non-regular Bicep entries are not supported.')
             }
             if (entry.size === undefined) throw new GitHubApiError(502, 'GitHub returned incomplete file metadata.')
             if (entry.size > maxIacFileBytes) throw new GitHubApiError(413, 'IaC files must be no larger than 1 MiB.')
@@ -464,7 +433,7 @@ export function createGitHubHandlers(dependencies: {
         const file = index.get(path)
         if (!file) return NextResponse.json({ error: 'IaC file not found on the repository default branch.' }, { status: 404 })
         if (file.type !== 'blob' || (file.mode !== '100644' && file.mode !== '100755')) {
-          throw new GitHubApiError(422, 'Symlinks and non-regular main.bicep entries cannot be read.')
+          throw new GitHubApiError(422, 'Symlinks and non-regular Bicep entries cannot be read.')
         }
         if (file.size === undefined) throw new GitHubApiError(502, 'GitHub returned incomplete file metadata.')
         if (file.size > maxIacFileBytes) throw new GitHubApiError(413, 'IaC files must be no larger than 1 MiB.')

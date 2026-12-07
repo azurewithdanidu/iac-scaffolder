@@ -16,6 +16,8 @@ description: Local project workspace with Entra External ID and GitHub connectio
 * Invite admins and developers to a project; developers propose changes as pull requests and an
   admin approves them (see [Team access](team-access.md))
 * Rename or delete a project and review AI sharing from its settings page
+* Link a central landing zone repository to an organization and let chosen people change its parameter files
+  through pull requests, without access to its Bicep templates (see [Landing zone](landing-zone.md))
 * Connect Claude API and GitHub Copilot accounts, then ask either to propose canvas changes
   with your consent (see [AI connections](ai-connections.md))
 

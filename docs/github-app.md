@@ -39,11 +39,11 @@ Organization repository creation is not supported.
 
 ## Work with IaC groups
 
-Open a project and link a repository from its **Repository** page. Its `main.bicep` files on the default branch appear as IaC
+Open a project and link a repository from its **Repository** page. Its `main.bicep` files, and the other Bicep files CloudBlueprint has saved a canvas for, on the default branch appear as IaC
 groups. Open a group to design it on a canvas with Azure Verified Modules and resource links. See
 [Design IaC groups on the canvas](./iac-canvas.md).
 
-Saving only opens a pull request. CloudBlueprint creates a branch with `main.bicep` and its canvas
+Saving only opens a pull request. CloudBlueprint creates a branch with the template, its parameter files and its canvas
 file and opens the pull request, or saves nothing if the pull request cannot be opened. It never
 commits to the default branch. Branch protection and GitHub permissions still apply, and file
 versions are checked so changes made since the group was opened are not overwritten. Nothing is
