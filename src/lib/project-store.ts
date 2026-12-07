@@ -208,9 +208,16 @@ export class ProjectStore {
       const invite = this.db.prepare('SELECT project_id AS projectId, role FROM project_invites WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > ?')
         .get(hashToken(token), new Date().toISOString()) as { projectId: string; role: ProjectRole } | undefined
       if (!invite) return 'invalid' as const
-      if (this.role(userId, invite.projectId)) return 'already-member' as const
       const now = new Date().toISOString()
-      this.db.prepare('INSERT INTO project_members (project_id, user_id, role, display_name, added_at) VALUES (?, ?, ?, ?, ?)').run(invite.projectId, userId, invite.role, displayName, now)
+      const current = this.db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?').get(invite.projectId, userId) as { role: ProjectRole } | undefined
+      if (current) {
+        // An invitation as admin promotes a developer; it never lowers anyone's role.
+        if (current.role !== 'developer' || invite.role !== 'admin') return 'already-member' as const
+        this.db.prepare("UPDATE project_members SET role = 'admin' WHERE project_id = ? AND user_id = ?").run(invite.projectId, userId)
+      } else {
+        if (this.role(userId, invite.projectId)) return 'already-member' as const
+        this.db.prepare('INSERT INTO project_members (project_id, user_id, role, display_name, added_at) VALUES (?, ?, ?, ?, ?)').run(invite.projectId, userId, invite.role, displayName, now)
+      }
       this.db.prepare('UPDATE project_invites SET accepted_by = ?, accepted_at = ? WHERE token_hash = ?').run(userId, now, hashToken(token))
       return invite
     })()
@@ -329,9 +336,15 @@ export class ProjectStore {
       const invite = this.db.prepare('SELECT organization_id AS organizationId, role FROM organization_invites WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > ?')
         .get(hashToken(token), new Date().toISOString()) as { organizationId: string; role: OrganizationInviteRole } | undefined
       if (!invite) return 'invalid' as const
-      if (this.organizationRole(userId, invite.organizationId)) return 'already-member' as const
       const now = new Date().toISOString()
-      this.db.prepare('INSERT INTO organization_members (organization_id, user_id, role, display_name, added_at) VALUES (?, ?, ?, ?, ?)').run(invite.organizationId, userId, invite.role, displayName, now)
+      const current = this.organizationRole(userId, invite.organizationId)
+      if (current) {
+        // An invitation as admin promotes a member; it never lowers anyone's role, and the owner stays the owner.
+        if (current !== 'member' || invite.role !== 'admin') return 'already-member' as const
+        this.db.prepare("UPDATE organization_members SET role = 'admin' WHERE organization_id = ? AND user_id = ?").run(invite.organizationId, userId)
+      } else {
+        this.db.prepare('INSERT INTO organization_members (organization_id, user_id, role, display_name, added_at) VALUES (?, ?, ?, ?, ?)').run(invite.organizationId, userId, invite.role, displayName, now)
+      }
       this.db.prepare('UPDATE organization_invites SET accepted_by = ?, accepted_at = ? WHERE token_hash = ?').run(userId, now, hashToken(token))
       return invite
     })()

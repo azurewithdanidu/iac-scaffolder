@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 
 interface Status {
   canManage: boolean
@@ -16,14 +15,13 @@ interface Repository { id: number; installationId: number; fullName: string; pri
 
 const card = 'mt-6 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900'
 
-// The organization's landing zone: one central repository, and one project that decides who can use it.
+// The organization's landing zone: one central repository. Linking it creates the landing zone project, which decides who can use it.
 // This is separate from the repositories of the organization's projects.
 export function LandingZoneSection({ organizationId }: { organizationId: string }) {
   const endpoint = `/api/organizations/${organizationId}/landing-zone`
   const [status, setStatus] = useState<Status | null>(null)
   const [repositories, setRepositories] = useState<Repository[] | null>(null)
   const [choice, setChoice] = useState('')
-  const [name, setName] = useState('Landing zone')
   const [error, setError] = useState('')
   const [needsGitHub, setNeedsGitHub] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -85,7 +83,7 @@ export function LandingZoneSection({ organizationId }: { organizationId: string 
       {status.linked ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm"><span className="font-mono">{status.linked.fullName}</span> <span className="text-xs text-slate-500">{status.linked.private ? 'private' : 'public'}</span></p>
-          {owner && <Button size="sm" variant="outline" disabled={busy} onClick={async () => { if (window.confirm('Unlink the landing zone repository? The landing zone stops working until a repository is linked again.') && await request(endpoint, 'DELETE')) await load() }}>Unlink</Button>}
+          {owner && <Button size="sm" variant="outline" disabled={busy} onClick={async () => { if (window.confirm('Unlink the landing zone repository? This also removes the landing zone and its list of people. The repository itself is not touched.') && await request(endpoint, 'DELETE')) await load() }}>Unlink</Button>}
         </div>
       ) : owner ? (
         <div className="mt-2">
@@ -109,21 +107,11 @@ export function LandingZoneSection({ organizationId }: { organizationId: string 
       {status.project ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-slate-600 dark:text-slate-300">Organization owners and admins have admin access. Add other people from the landing zone’s People page.</p>
-          <div className="flex gap-2">
-            <Link href={`/landing-zones/${status.project.id}`} className="inline-flex h-9 items-center rounded-md bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700">Open landing zone</Link>
-            {owner && <Button size="sm" variant="outline" disabled={busy} onClick={async () => { if (window.confirm('Remove the landing zone project and its list of people? The repository link and the repository itself are not touched.') && await request(`${endpoint}/project`, 'DELETE')) await load() }}>Remove</Button>}
-          </div>
+          <Link href={`/landing-zones/${status.project.id}`} className="inline-flex h-9 items-center rounded-md bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700">Open landing zone</Link>
         </div>
-      ) : owner ? (
-        <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={async event => { event.preventDefault(); if (await request(`${endpoint}/project`, 'POST', { name: name.trim() || undefined })) await load() }}>
-          <div>
-            <label htmlFor="lz-name" className="mb-1 block text-xs font-medium">Name</label>
-            <Input id="lz-name" value={name} maxLength={100} onChange={event => setName(event.target.value)} />
-          </div>
-          <Button type="submit" size="sm" disabled={busy || !status.linked}>Create landing zone</Button>
-          {!status.linked && <p className="w-full text-xs text-slate-500">Link the repository first.</p>}
-        </form>
-      ) : <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">The landing zone has not been created yet. An organization owner creates it.</p>}
+      ) : status.linked ? (
+        <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">The landing zone is created by an organization owner the next time they open this page.</p>
+      ) : <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Linking the repository creates the landing zone. You then choose who can use it.</p>}
     </section>
   )
 }

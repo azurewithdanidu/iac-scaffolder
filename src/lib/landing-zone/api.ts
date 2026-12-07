@@ -8,12 +8,13 @@ import { GitHubApiError, type GitHubClient } from '../github/client'
 import type { GitHubConfig } from '../github/config'
 import type { GitHubStore } from '../github/store'
 import { decideSubmission, pullDecisionSchema, submissionList } from '../github/submissions'
-import type { LandingZoneProject, Organization, OrganizationRole } from '../project-store'
+import type { LandingZoneProject, Organization, OrganizationRole, OrganizationSummary } from '../project-store'
 import { applyParameterEdits } from './parameter-edit'
 import { parseTemplate, templateOf } from './template'
 
 interface LandingZoneProjects {
   organization(organizationId: string): Organization | undefined
+  organizations(userId: string): OrganizationSummary[]
   organizationRole(userId: string, organizationId: string): OrganizationRole | null
   landingZone(userId: string, projectId: string): LandingZoneProject | undefined
   landingZones(userId: string): LandingZoneProject[]
@@ -25,7 +26,6 @@ interface LandingZoneProjects {
 const noStore = { 'Cache-Control': 'no-store' }
 const idSchema = z.string().uuid()
 const linkSchema = z.object({ installationId: z.number().int().positive().safe(), repositoryId: z.number().int().positive().safe() }).strict()
-const projectSchema = z.object({ name: z.string().trim().min(1).max(100).optional() }).strict()
 const saveSchema = z.object({
   repositoryId: z.number().int().positive().safe(),
   installationId: z.number().int().positive().safe(),
@@ -74,6 +74,22 @@ export function createLandingZoneHandlers(dependencies: {
     if (error instanceof GitHubApiError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status })
     console.error('Landing zone request failed:', error instanceof Error ? error.name : 'unknown')
     return NextResponse.json({ error: 'Unable to access GitHub. Please try again or contact your administrator.' }, { status: 502 })
+  }
+
+  // The landing zone project exists as long as the repository is linked. It is created when the repository is linked, and also here for
+  // an organization that was linked before that: the owner who linked it creates it, or else the owner who asks.
+  function ensureProject(organizationId: string, actingUserId: string): { id: string; name: string } | undefined {
+    const projects = dependencies.projects()
+    const existing = projects.landingZoneOf(organizationId)
+    if (existing) return existing
+    const link = dependencies.github().getLandingZoneLink(organizationId)
+    if (!link) return undefined
+    for (const userId of Array.from(new Set([link.userId, actingUserId]))) {
+      const created = projects.createLandingZoneProject(userId, organizationId, 'Landing zone')
+      if (typeof created === 'object') return { id: created.id, name: created.name }
+      if (created === 'exists') return projects.landingZoneOf(organizationId)
+    }
+    return undefined
   }
 
   async function authorize(request: Request, write: boolean) {
@@ -138,6 +154,10 @@ export function createLandingZoneHandlers(dependencies: {
     async list() {
       const user = await dependencies.identity()
       if (!user) return NextResponse.json({ error: 'Please sign in first.' }, { status: 401 })
+      // Owners and admins of a linked organization always have its landing zone, so one that is missing is created now.
+      for (const organization of dependencies.projects().organizations(user.id)) {
+        if (!organization.personal && (organization.role === 'owner' || organization.role === 'admin')) ensureProject(organization.id, user.id)
+      }
       return NextResponse.json({ landingZones: dependencies.projects().landingZones(user.id) }, { headers: noStore })
     },
 
@@ -149,7 +169,7 @@ export function createLandingZoneHandlers(dependencies: {
         return NextResponse.json({
           canManage: auth.role === 'owner',
           linked: link ? { fullName: link.fullName, private: link.private, installationId: link.installationId } : null,
-          project: dependencies.projects().landingZoneOf(organizationId) ?? null,
+          project: ensureProject(organizationId, auth.user.id) ?? null,
           installationFixed: dependencies.github().installationOfOrganization(organizationId) !== null,
           installUrl: `https://github.com/apps/${auth.config.slug}/installations/new`,
         }, { headers: noStore })
@@ -190,12 +210,13 @@ export function createLandingZoneHandlers(dependencies: {
         if (!repository) return NextResponse.json({ error: 'Repository is unavailable or access has been revoked.' }, { status: 403 })
         store.linkLandingZone(organizationId, auth.user.id, connection.githubId, repository)
         store.bindInstallationOfOrganization(organizationId, repository.installationId)
-        return NextResponse.json({ repository }, { headers: noStore })
+        return NextResponse.json({ repository, project: ensureProject(organizationId, auth.user.id) ?? null }, { headers: noStore })
       } catch (error) {
         return fail(error)
       }
     },
 
+    // Unlinking removes the landing zone project with its list of people. Linking again creates a new one.
     async organizationUnlink(request: Request, organizationId: string) {
       const auth = await organizationAccess(request, organizationId, true, 'owner')
       if (auth.response) return auth.response
@@ -203,33 +224,9 @@ export function createLandingZoneHandlers(dependencies: {
       if (project && dependencies.github().openSubmissionCount(project.id) > 0) {
         return NextResponse.json({ error: 'Decide the open pull requests first, then unlink the repository.' }, { status: 409 })
       }
+      if (project && !dependencies.projects().delete(auth.user.id, project.id)) return NextResponse.json({ error: 'The landing zone project could not be removed.' }, { status: 409 })
       dependencies.github().unlinkLandingZone(organizationId)
       return NextResponse.json({ unlinked: true }, { headers: noStore })
-    },
-
-    async createProject(request: Request, organizationId: string) {
-      const auth = await organizationAccess(request, organizationId, true, 'owner')
-      if (auth.response) return auth.response
-      let body: unknown
-      try { body = await request.json() } catch { body = {} }
-      const parsed = projectSchema.safeParse(body)
-      if (!parsed.success) return NextResponse.json({ error: 'Enter a name of up to 100 characters.' }, { status: 400 })
-      if (!dependencies.github().getLandingZoneLink(organizationId)) {
-        return NextResponse.json({ error: 'Link the landing zone repository first.', code: 'landing-zone-not-linked' }, { status: 409 })
-      }
-      const created = dependencies.projects().createLandingZoneProject(auth.user.id, organizationId, parsed.data.name ?? 'Landing zone')
-      if (created === 'exists') return NextResponse.json({ error: 'This organization already has a landing zone project.' }, { status: 409 })
-      if (created === 'forbidden') return NextResponse.json({ error: 'Only organization owners can manage the landing zone.' }, { status: 403 })
-      return NextResponse.json({ project: { id: created.id, name: created.name } }, { status: 201, headers: noStore })
-    },
-
-    async removeProject(request: Request, organizationId: string) {
-      const auth = await organizationAccess(request, organizationId, true, 'owner')
-      if (auth.response) return auth.response
-      const project = dependencies.projects().landingZoneOf(organizationId)
-      if (!project) return NextResponse.json({ error: 'This organization has no landing zone project.' }, { status: 404 })
-      if (!dependencies.projects().delete(auth.user.id, project.id)) return NextResponse.json({ error: 'The landing zone project could not be removed.' }, { status: 409 })
-      return NextResponse.json({ removed: true }, { headers: noStore })
     },
 
     // Everything the landing zone page shows: each parameter file with its values, and the components of the templates they use.
