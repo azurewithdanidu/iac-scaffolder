@@ -6,7 +6,7 @@ import { Boxes, ChevronRight, Github, Plus, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { importBicep } from '@/lib/canvas/import'
-import { canvasSchema, newCanvas, parameterFilePath } from '@/lib/canvas/model'
+import { canvasSchema, groupDisplayName, groupFileNamePattern, newCanvas, parameterFilePath } from '@/lib/canvas/model'
 import { CanvasEditor, type GroupContext, type OpenedCanvas } from './canvas/canvas-editor'
 
 interface Group { path: string; sha: string }
@@ -53,7 +53,7 @@ function openCanvas(data: LoadedGroup): OpenedCanvas {
     }
     if (!parsed?.success) {
       const imported = importBicep(data.content)
-      return { model: imported.model, drift: 'invalid', notice: `The saved canvas file could not be read, so the group was rebuilt from main.bicep: ${imported.imported} resources on the canvas, the rest kept as custom Bicep. Saving replaces the canvas file.` }
+      return { model: imported.model, drift: 'invalid', notice: `The saved canvas file could not be read, so the group was rebuilt from the Bicep file: ${imported.imported} resources on the canvas, the rest kept as custom Bicep. Saving replaces the canvas file.` }
     }
     const hashes = parsed.data.parameterHashes ?? {}
     const outside = (parsed.data.parameterSets ?? []).filter(set => {
@@ -81,7 +81,8 @@ export function IacGroups({ projectId, role, onDirtyChange, onRepositoryChange, 
   const [repository, setRepository] = useState<RepositoryContext | null>(null)
   const [opened, setOpened] = useState<{ group: GroupContext; canvas: OpenedCanvas; key: number } | null>(null)
   const [dirty, setDirty] = useState(false)
-  const [newPath, setNewPath] = useState('')
+  const [newName, setNewName] = useState('')
+  const [newFolder, setNewFolder] = useState('infrastructure')
   const [loading, setLoading] = useState(false)
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
@@ -126,12 +127,22 @@ export function IacGroups({ projectId, role, onDirtyChange, onRepositoryChange, 
 
   const canDiscard = () => !dirty || window.confirm('Discard unsaved canvas changes?')
 
-  async function openGroup(path: string) {
+  // With createIfMissing, a path that is not in the repository starts a new group; one that is opens the existing file.
+  async function openGroup(path: string, createIfMissing = false) {
     if (!canDiscard()) return
     setOpening(true)
     setError('')
     try {
       const response = await fetch(`${endpoint}&path=${encodeURIComponent(path)}`, { cache: 'no-store' })
+      if (createIfMissing && response.status === 404 && repository) {
+        setNewName('')
+        setOpened({
+          key: Date.now(),
+          group: { projectId, path, ...repository, bicepSha: null, canvasSha: null, repoContent: '', parameterFiles: [], openedSetIds: [] },
+          canvas: { model: newCanvas(), drift: null, notice: 'New group. It exists only in this browser until you save it through a pull request.' },
+        })
+        return
+      }
       const data = await response.json() as LoadedGroup & { error?: string }
       if (!response.ok) throw new Error(data.error || 'Unable to open the IaC group.')
       setOpened({
@@ -146,29 +157,31 @@ export function IacGroups({ projectId, role, onDirtyChange, onRepositoryChange, 
     }
   }
 
+  // The group name is the file name: "danidu" in infrastructure becomes infrastructure/danidu.bicep.
+  const newGroupPath = (() => {
+    const name = newName.trim().replace(/\.bicep$/, '')
+    const folder = newFolder.trim().replace(/^\/+|\/+$/g, '')
+    const parts = folder ? folder.split('/') : []
+    if (!groupFileNamePattern.test(`${name}.bicep`) || !parts.every(part => /^[A-Za-z0-9._-]+$/.test(part) && part !== '.' && part !== '..') || folder.startsWith('.cloudblueprint')) return null
+    return `${folder ? `${folder}/` : ''}${name}.bicep`
+  })()
+
   function createGroup(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!canDiscard()) return
     if (!repository) {
       setError('Refresh the linked repository before creating a group.')
       return
     }
-    const path = newPath.trim()
-    if (!/^(?:[A-Za-z0-9._-]+\/)*main\.bicep$/.test(path) || path.split('/').some(part => part === '.' || part === '..') || path.startsWith('.cloudblueprint/')) {
-      setError('Use main.bicep or a path such as infrastructure/network/main.bicep.')
+    const path = newGroupPath
+    if (!path) {
+      setError('Use a group name with letters, numbers, - and _, and a folder such as infrastructure or infrastructure/network.')
       return
     }
     if (groups.some(group => group.path === path)) {
       setError('That IaC group already exists. Open it instead.')
       return
     }
-    setNewPath('')
-    setError('')
-    setOpened({
-      key: Date.now(),
-      group: { projectId, path, ...repository, bicepSha: null, canvasSha: null, repoContent: '', parameterFiles: [], openedSetIds: [] },
-      canvas: { model: newCanvas(), drift: null, notice: 'New group. It exists only in this browser until you save it through a pull request.' },
-    })
+    void openGroup(path, true)
   }
 
   return (
@@ -204,7 +217,7 @@ export function IacGroups({ projectId, role, onDirtyChange, onRepositoryChange, 
                 <li key={group.path}>
                   <button type="button" onClick={() => openGroup(group.path)} disabled={opening} className="flex h-full w-full items-center gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-blue-400 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900">
                     <span className="rounded-xl bg-blue-50 p-3 text-blue-700"><Boxes aria-hidden="true" className="h-5 w-5" /></span>
-                    <span className="min-w-0 flex-1"><span className="block font-semibold">{group.path === 'main.bicep' ? 'Main group' : group.path.split('/').slice(-2, -1)[0]}</span><span className="mt-1 block break-all text-xs text-slate-500">{group.path}</span></span>
+                    <span className="min-w-0 flex-1"><span className="block font-semibold">{groupDisplayName(group.path)}</span><span className="mt-1 block break-all text-xs text-slate-500">{group.path}</span></span>
                     <ChevronRight aria-hidden="true" className="h-4 w-4 text-slate-400" />
                   </button>
                 </li>
@@ -212,11 +225,13 @@ export function IacGroups({ projectId, role, onDirtyChange, onRepositoryChange, 
             </ul>
           )}
           {empty && <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">This repository is empty. Changes are only proposed through pull requests, so create an initial commit on GitHub (for example a README) before saving a group.</p>}
-          {!error && groups.length === 0 && <p className="rounded-xl border border-dashed border-slate-300 p-6 text-sm text-slate-500 dark:border-slate-700">No main.bicep files found. Create your first group below.</p>}
+          {!error && groups.length === 0 && <p className="rounded-xl border border-dashed border-slate-300 p-6 text-sm text-slate-500 dark:border-slate-700">No IaC groups found. Create your first group below.</p>}
           {!error && (
             <form onSubmit={createGroup} className="mt-5 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-              <div className="min-w-0 flex-1"><label htmlFor="group-path" className="mb-1 block text-sm font-medium">New group path</label><Input id="group-path" value={newPath} onChange={event => setNewPath(event.target.value)} placeholder="infrastructure/main.bicep" required /></div>
+              <div className="min-w-0 flex-1"><label htmlFor="group-name" className="mb-1 block text-sm font-medium">Group name</label><Input id="group-name" value={newName} onChange={event => setNewName(event.target.value)} placeholder="network" required /></div>
+              <div className="min-w-0 flex-1"><label htmlFor="group-folder" className="mb-1 block text-sm font-medium">Folder</label><Input id="group-folder" value={newFolder} onChange={event => setNewFolder(event.target.value)} placeholder="infrastructure" /></div>
               <Button type="submit" variant="outline" disabled={opening}><Plus className="mr-2 h-4 w-4" /> Create group</Button>
+              <p className="w-full text-xs text-slate-500">{newGroupPath ? <>The Bicep file is <span className="font-mono">{newGroupPath}</span>. An existing file at that path is opened instead.</> : 'The group name is the Bicep file name. Use letters, numbers, - and _.'}</p>
             </form>
           )}
         </div>

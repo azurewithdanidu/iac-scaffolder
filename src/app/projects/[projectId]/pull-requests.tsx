@@ -19,7 +19,8 @@ interface Submission {
 
 const statusLabel: Record<Submission['status'], string> = { open: 'Awaiting review', merged: 'Merged', rejected: 'Rejected', closed: 'Closed on GitHub' }
 
-export function PullRequests({ projectId, refreshKey, canDecide, showEmpty = false, onMerged }: { projectId: string; refreshKey: number; canDecide: boolean; showEmpty?: boolean; onMerged: () => void }) {
+// `endpoint` points the list at another pull request API, such as the landing zone's, which takes the project in its path.
+export function PullRequests({ projectId, refreshKey, canDecide, showEmpty = false, endpoint, onMerged }: { projectId: string; refreshKey: number; canDecide: boolean; showEmpty?: boolean; endpoint?: string; onMerged: () => void }) {
   const [submissions, setSubmissions] = useState<Submission[] | null>(null)
   const [admin, setAdmin] = useState(false)
   const [error, setError] = useState('')
@@ -29,7 +30,7 @@ export function PullRequests({ projectId, refreshKey, canDecide, showEmpty = fal
   const load = useCallback(async () => {
     setError('')
     try {
-      const response = await fetch(`/api/github/pulls?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' })
+      const response = await fetch(endpoint ?? `/api/github/pulls?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' })
       const data = await response.json()
       if (!response.ok) {
         // Repository setup problems are explained by the IaC groups section below.
@@ -42,7 +43,7 @@ export function PullRequests({ projectId, refreshKey, canDecide, showEmpty = fal
       setSubmissions([])
       setError(failure instanceof Error ? failure.message : 'Unable to load pull requests.')
     }
-  }, [projectId])
+  }, [projectId, endpoint])
 
   useEffect(() => { load() }, [load, refreshKey])
 
@@ -55,7 +56,7 @@ export function PullRequests({ projectId, refreshKey, canDecide, showEmpty = fal
     setError('')
     setMessage('')
     try {
-      const response = await fetch('/api/github/pulls', {
+      const response = await fetch(endpoint ?? '/api/github/pulls', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectId, number: submission.number, action, ...(action === 'merge' ? { headSha: submission.headSha } : {}) }),

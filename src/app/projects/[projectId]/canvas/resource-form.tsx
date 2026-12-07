@@ -275,7 +275,7 @@ export function ResourceForm({ resource, resourceGroups, onResourceGroup, parame
           {parametersEnabled && schema.outputs.length > 0 && (
             <details open={selectedOutputs.size > 0}>
               <summary className="cursor-pointer text-sm font-semibold">Outputs <span className="font-normal text-slate-500">({selectedOutputs.size} of {schema.outputs.length} in the template)</span></summary>
-              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Selected outputs are declared in <span className="font-mono">main.bicep</span> so other templates and pipelines can read them.</p>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Selected outputs are declared in the template so other templates and pipelines can read them.</p>
               <ul className="mt-2 space-y-1">
                 {schema.outputs.map(output => (
                   <li key={output.name}>

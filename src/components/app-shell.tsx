@@ -4,15 +4,18 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { signOut } from 'next-auth/react'
-import { Boxes, Building2, GitPullRequest, Folder, GitBranch, LayoutDashboard, Menu, Settings, Sparkles, X, LogOut } from 'lucide-react'
+import { Boxes, Building2, GitPullRequest, Folder, GitBranch, LayoutDashboard, Layers, Menu, Settings, Sparkles, Users, X, LogOut } from 'lucide-react'
 import { ThemeToggle } from '@/components/theme-toggle'
 import type { OrganizationRole, OrganizationSummary, ProjectRole } from '@/lib/project-store'
 
 export interface ShellProject { id: string; name: string; role: ProjectRole; organizationName?: string }
+// The landing zone the page belongs to, which adds its own section to the menu.
+export interface ShellLandingZone { id: string; name: string; role: ProjectRole; organizationName: string }
 
 interface AppShellProps {
   children: React.ReactNode
   project?: ShellProject
+  landingZone?: ShellLandingZone
   // Blocks navigation when the page has unsaved work.
   canLeave?: () => boolean
 }
@@ -38,10 +41,11 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
   return <p className="mb-1 mt-6 px-3 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{children}</p>
 }
 
-export function AppShell({ children, project, canLeave = () => true }: AppShellProps) {
+export function AppShell({ children, project, landingZone, canLeave = () => true }: AppShellProps) {
   const pathname = usePathname()
   const [open, setOpen] = useState(false)
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([])
+  const [landingZones, setLandingZones] = useState<Array<{ id: string }>>([])
   const guard = (event: React.MouseEvent) => {
     if (!canLeave()) { event.preventDefault(); return }
     setOpen(false)
@@ -56,6 +60,16 @@ export function AppShell({ children, project, canLeave = () => true }: AppShellP
     return () => { active = false }
   }, [])
 
+  // The menu item shows only for people who can open a landing zone.
+  useEffect(() => {
+    let active = true
+    fetch('/api/landing-zones', { cache: 'no-store' })
+      .then(response => response.ok ? response.json() : { landingZones: [] })
+      .then(data => { if (active) setLandingZones(data.landingZones) })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
   useEffect(() => {
     if (!open) return
     const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
@@ -64,6 +78,7 @@ export function AppShell({ children, project, canLeave = () => true }: AppShellP
   }, [open])
 
   const isProjectAdmin = project?.role === 'admin'
+  const isLandingZoneAdmin = landingZone?.role === 'admin'
   const nav = (
     <nav aria-label="Main" className="flex h-full flex-col">
       <Link href="/projects" onClick={guard} className="flex items-center gap-2 px-3 py-1 font-semibold">
@@ -74,6 +89,12 @@ export function AppShell({ children, project, canLeave = () => true }: AppShellP
         <NavLink href="/projects" icon={Folder} pathname={pathname} onNavigate={guard}><span className="truncate">Projects</span></NavLink>
         <NavLink href="/profile" icon={Sparkles} pathname={pathname} onNavigate={guard}><span className="truncate">Profile and AI</span></NavLink>
 
+        {landingZones.length > 0 && (
+          <NavLink href={landingZones.length === 1 ? `/landing-zones/${landingZones[0].id}` : '/landing-zones'} icon={Layers} pathname={pathname} onNavigate={guard} exact={false}>
+            <span className="truncate">Landing zone</span>
+          </NavLink>
+        )}
+
         {project && (
           <>
             <SectionLabel>{project.name}</SectionLabel>
@@ -82,6 +103,16 @@ export function AppShell({ children, project, canLeave = () => true }: AppShellP
             {isProjectAdmin && <NavLink href={`/projects/${project.id}/approvals`} icon={GitPullRequest} pathname={pathname} onNavigate={guard}><span className="truncate">Approvals</span></NavLink>}
             {isProjectAdmin && <NavLink href={`/projects/${project.id}/repository`} icon={GitBranch} pathname={pathname} onNavigate={guard}><span className="truncate">Repository</span></NavLink>}
             <NavLink href={`/projects/${project.id}/settings`} icon={Settings} pathname={pathname} onNavigate={guard}><span className="truncate">{isProjectAdmin ? 'Settings and people' : 'Settings'}</span></NavLink>
+          </>
+        )}
+
+        {landingZone && (
+          <>
+            <SectionLabel>{landingZone.name}</SectionLabel>
+            <p className="px-3 pb-1 text-xs text-slate-500 dark:text-slate-400">{landingZone.organizationName}</p>
+            <NavLink href={`/landing-zones/${landingZone.id}`} icon={LayoutDashboard} pathname={pathname} onNavigate={guard}><span className="truncate">Overview</span></NavLink>
+            {isLandingZoneAdmin && <NavLink href={`/landing-zones/${landingZone.id}/approvals`} icon={GitPullRequest} pathname={pathname} onNavigate={guard}><span className="truncate">Approvals</span></NavLink>}
+            {isLandingZoneAdmin && <NavLink href={`/landing-zones/${landingZone.id}/people`} icon={Users} pathname={pathname} onNavigate={guard}><span className="truncate">People</span></NavLink>}
           </>
         )}
 

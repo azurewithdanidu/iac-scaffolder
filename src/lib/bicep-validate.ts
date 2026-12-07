@@ -92,6 +92,7 @@ export async function validateBicep(generated: GeneratedBicep, bicepPath = proce
   return slot(async () => {
     const directory = await mkdtemp(join(tmpdir(), 'cloudblueprint-bicep-'))
     try {
+      // Checks use their own layout, so the template is always main.bicep here, whatever the group is called in the repository.
       const file = join(directory, 'main.bicep')
       await writeFile(file, generated.content, { mode: 0o600 })
       await writeFile(join(directory, 'bicepconfig.json'), '{}\n', { mode: 0o600 })

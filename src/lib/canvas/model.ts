@@ -120,14 +120,37 @@ export function canvasPath(groupPath: string): string {
   return `.cloudblueprint/groups/${groupPath}.canvas.json`
 }
 
-export function parameterFilePath(groupPath: string, setId: string): string {
+// A group is any Bicep file whose name is a letter or digit followed by letters, digits, "_" or "-", such as infra/network.bicep.
+export const groupFileNamePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.bicep$/
+
+const splitGroupPath = (groupPath: string) => {
   const slash = groupPath.lastIndexOf('/')
-  return `${slash >= 0 ? groupPath.slice(0, slash + 1) : ''}parameters/${setId}.bicepparam`
+  const file = groupPath.slice(slash + 1)
+  return { directory: slash >= 0 ? groupPath.slice(0, slash + 1) : '', file, stem: file.replace(/\.bicep$/, '') }
 }
 
+// The name shown for a group: its file name without the extension. A main.bicep is named after its folder.
+export function groupDisplayName(groupPath: string): string {
+  const { directory, stem } = splitGroupPath(groupPath)
+  if (stem !== 'main') return stem
+  return directory.split('/').filter(Boolean).pop() ?? 'Main group'
+}
+
+// main.bicep keeps its parameter files in <folder>/parameters/. Any other template keeps them in
+// <folder>/parameters/<name>/ so groups that share a folder never share a file.
 export function parameterFileDirectory(groupPath: string): string {
-  const slash = groupPath.lastIndexOf('/')
-  return `${slash >= 0 ? groupPath.slice(0, slash + 1) : ''}parameters/`
+  const { directory, stem } = splitGroupPath(groupPath)
+  return `${directory}parameters/${stem === 'main' ? '' : `${stem}/`}`
+}
+
+export function parameterFilePath(groupPath: string, setId: string): string {
+  return `${parameterFileDirectory(groupPath)}${setId}.bicepparam`
+}
+
+// What a parameter file writes after `using`: the path from the file to its template.
+export function parameterTemplateReference(groupPath = 'main.bicep'): string {
+  const { file, stem } = splitGroupPath(groupPath)
+  return stem === 'main' ? `../${file}` : `../../${file}`
 }
 
 export function serializeCanvas(model: CanvasModel): string {

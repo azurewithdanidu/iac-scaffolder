@@ -20,6 +20,9 @@ the organization page to rename it, see its projects and invite admins or member
 own database, not in Entra groups, because people can belong to several organizations and every request
 needs a fast role check. Entra remains the sign-in provider.
 
+An organization can also have one **landing zone**: a project with its own list of people and a central
+repository that is linked at organization level. See [Landing zone](./landing-zone.md).
+
 ## Project roles
 
 | Role      | Can do                                                                                                              |

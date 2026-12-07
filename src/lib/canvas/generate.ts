@@ -1,6 +1,6 @@
 import { appServiceDelegation, dnsZoneModule, vnetModule, workspaceModule } from './links'
 import type { ModuleParameter, ModuleSchema } from '../avm/schema'
-import type { CanvasLink, CanvasModel, CanvasResource, JsonValue } from './model'
+import { parameterTemplateReference, type CanvasLink, type CanvasModel, type CanvasResource, type JsonValue } from './model'
 import type { DeclaredParameter } from './parameters'
 import {
   flattenValue, groupKey, groupSymbol, linkKey, linkLeaves, linkSymbol, linkVariable, mapLeaves, matchesLeaf, maxParametersPerTemplate, resourceKey, resourceSymbol, secureEnvironmentName,
@@ -80,6 +80,8 @@ export interface GenerateOptions {
   schemaFor?: (resource: CanvasResource) => ModuleSchema | undefined
   // Report resources whose module details are missing (used when saving, where the output must be complete).
   strict?: boolean
+  // Where the template is saved. Parameter files point back to it; defaults to a main.bicep with its parameters folder beside it.
+  groupPath?: string
 }
 
 export function generateBicep(model: CanvasModel, options: GenerateOptions = {}): GeneratedBicep {
@@ -595,7 +597,7 @@ function buildParameterized(model: CanvasModel, options: GenerateOptions, compac
     })
     return {
       setId: set.id, name: set.name, ...(set.environment ? { environment: set.environment } : {}), fileName: `${set.id}.bicepparam`,
-      content: `${[parameterHeader(set.name, set.environment), '', "using '../main.bicep'", '', ...entries].join('\n')}\n`,
+      content: `${[parameterHeader(set.name, set.environment), '', `using ${bicepString(parameterTemplateReference(options.groupPath))}`, '', ...entries].join('\n')}\n`,
     }
   })
 

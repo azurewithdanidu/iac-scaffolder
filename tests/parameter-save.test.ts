@@ -17,7 +17,7 @@ const config: GitHubConfig = { slug: 'example', clientId: 'id', clientSecret: 's
 const sha = (text: string) => createHash('sha1').update(text).digest('hex')
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
-test('saving a group writes the template, every parameter file and the canvas, and deletes removed files', async () => {
+async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'cloudblueprint-param-save-'))
   const database = join(directory, 'db.sqlite')
   const projects = new ProjectStore(database)
@@ -25,7 +25,7 @@ test('saving a group writes the template, every parameter file and the canvas, a
   const project = projects.create('alice', { name: 'Params', description: '' })
   const files = new Map<string, { sha: string; content: string }>()
   const put = (path: string, content: string) => files.set(path, { sha: sha(content), content })
-  let committed: Array<{ path: string; content?: string; deleted: boolean }> = []
+  const state = { committed: [] as Array<{ path: string; content?: string; deleted: boolean }>, branch: '', pullBody: '' }
   const fetchGitHub: typeof fetch = async (input, init) => {
     const url = new URL(String(input))
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
@@ -40,12 +40,12 @@ test('saving a group writes the template, every parameter file and the canvas, a
     const blob = Array.from(files.values()).find(file => url.pathname.endsWith(`/git/blobs/${file.sha}`))
     if (blob) return Response.json({ sha: blob.sha, size: Buffer.byteLength(blob.content), encoding: 'base64', content: Buffer.from(blob.content).toString('base64') })
     if (url.pathname.endsWith('/git/trees') && init?.method === 'POST') {
-      committed = body.tree.map((entry: { path: string; content?: string; sha?: string | null }) => ({ path: entry.path, content: entry.content, deleted: entry.sha === null }))
+      state.committed = body.tree.map((entry: { path: string; content?: string; sha?: string | null }) => ({ path: entry.path, content: entry.content, deleted: entry.sha === null }))
       return Response.json({ sha: 'c'.repeat(40) }, { status: 201 })
     }
     if (url.pathname.endsWith('/git/commits') && init?.method === 'POST') return Response.json({ sha: 'd'.repeat(40) }, { status: 201 })
-    if (url.pathname.endsWith('/git/refs') && init?.method === 'POST') return Response.json({ ref: body.ref, object: { sha: body.sha } }, { status: 201 })
-    if (url.pathname.endsWith('/pulls') && init?.method === 'POST') { assert.match(body.body, /parameters\/prod\.bicepparam/); return Response.json({ html_url: 'https://github.com/example/repo/pull/9', number: 9 }, { status: 201 }) }
+    if (url.pathname.endsWith('/git/refs') && init?.method === 'POST') { state.branch = body.ref; return Response.json({ ref: body.ref, object: { sha: body.sha } }, { status: 201 }) }
+    if (url.pathname.endsWith('/pulls') && init?.method === 'POST') { state.pullBody = body.body; return Response.json({ html_url: 'https://github.com/example/repo/pull/9', number: 9 }, { status: 201 }) }
     throw new Error(`Unexpected GitHub request: ${init?.method ?? 'GET'} ${url.pathname}`)
   }
   const handlers = createGitHubHandlers({ identity: async () => ({ id: 'alice' }), config: () => config, store: () => store, client: token => new GitHubClient(token, fetchGitHub) })
@@ -53,11 +53,17 @@ test('saving a group writes the template, every parameter file and the canvas, a
     method: 'PUT', headers: { origin: config.origin, 'content-type': 'application/json' },
     body: JSON.stringify({ projectId: project.id, path: 'infra/main.bicep', canvas, bicepSha: null, canvasSha: null, repositoryId: 24, installationId: 12, branch: 'main', ...extra }),
   }))
-  try {
-    await store.saveConnection('alice', { id: 15, login: 'example' }, 'token', 3600, config.encryptionSecret)
-    store.link('alice', project.id, 15, { id: 24, installationId: 12, fullName: 'example/repo', private: true })
-    put('README.md', 'x')
+  await store.saveConnection('alice', { id: 15, login: 'example' }, 'token', 3600, config.encryptionSecret)
+  store.link('alice', project.id, 15, { id: 24, installationId: 12, fullName: 'example/repo', private: true })
+  put('README.md', 'x')
+  const open = (path?: string) => handlers.iac(new Request(`http://localhost:3000/api/github/iac?projectId=${project.id}${path ? `&path=${encodeURIComponent(path)}` : ''}`))
+  const close = () => { store.close(); projects.close(); rmSync(directory, { recursive: true, force: true }) }
+  return { files, put, state, save, open, close }
+}
 
+test('saving a group writes the template, every parameter file and the canvas, and deletes removed files', async () => {
+  const { files, put, state, save, open, close } = await fixture()
+  try {
     let model: CanvasModel = { ...newCanvas(), resources: [{ id: 'storage', module: 'avm/res/storage/storage-account', version: '0.33.3', deploymentName: 'storage', position: { x: 0, y: 0 }, params: { name: { mode: 'value', value: 'stdemo' } } }] }
     model = addParameterSet(model, { name: 'prod', environment: 'prod' }).model
 
@@ -69,8 +75,9 @@ test('saving a group writes the template, every parameter file and the canvas, a
 
     const saved = await save(model, { parameterShas: { 'infra/parameters/default.bicepparam': null, 'infra/parameters/prod.bicepparam': null } })
     assert.equal(saved.status, 200)
+    assert.match(state.pullBody, /parameters\/prod\.bicepparam/)
     const generated = generateBicep(model)
-    const byPath = new Map(committed.map(entry => [entry.path, entry]))
+    const byPath = new Map(state.committed.map(entry => [entry.path, entry]))
     assert.equal(byPath.get('infra/main.bicep')?.content, generated.content)
     assert.equal(byPath.get('infra/parameters/default.bicepparam')?.content, generated.parameterFiles[0].content)
     assert.equal(byPath.get('infra/parameters/prod.bicepparam')?.content, generated.parameterFiles[1].content)
@@ -82,7 +89,7 @@ test('saving a group writes the template, every parameter file and the canvas, a
     put('.cloudblueprint/groups/infra/main.bicep.canvas.json', byPath.get('.cloudblueprint/groups/infra/main.bicep.canvas.json')?.content ?? '')
     for (const file of generated.parameterFiles) put(parameterFilePath('infra/main.bicep', file.setId), file.content)
     put('infra/parameters/extra.bicepparam', 'using \'../main.bicep\'\n')
-    const opened = await (await handlers.iac(new Request(`http://localhost:3000/api/github/iac?projectId=${project.id}&path=${encodeURIComponent('infra/main.bicep')}`))).json()
+    const opened = await (await open('infra/main.bicep')).json()
     const prod = opened.parameterFiles.find((file: { path: string }) => file.path === 'infra/parameters/prod.bicepparam')
     assert.equal(prod.content, generated.parameterFiles[1].content)
     assert.equal(prod.contentHash, sha256(generated.parameterFiles[1].content))
@@ -95,12 +102,54 @@ test('saving a group writes the template, every parameter file and the canvas, a
     const shas = Object.fromEntries(opened.parameterFiles.filter((file: { managed: boolean }) => file.managed).map((file: { path: string; sha: string }) => [file.path, file.sha]))
     assert.equal((await save(without, { bicepSha: sha(generated.content), canvasSha: opened.canvas.sha, parameterShas: { ...shas, 'infra/parameters/prod.bicepparam': '9'.repeat(40) } })).status, 409)
     assert.equal((await save(without, { bicepSha: sha(generated.content), canvasSha: opened.canvas.sha, parameterShas: shas })).status, 200)
-    assert.deepEqual(committed.filter(entry => entry.deleted).map(entry => entry.path), ['infra/parameters/prod.bicepparam'])
-    assert.equal(committed.some(entry => entry.path === 'infra/parameters/extra.bicepparam'), false)
+    assert.deepEqual(state.committed.filter(entry => entry.deleted).map(entry => entry.path), ['infra/parameters/prod.bicepparam'])
+    assert.equal(state.committed.some(entry => entry.path === 'infra/parameters/extra.bicepparam'), false)
     assert.ok(serializeCanvas(without).length > 0)
   } finally {
-    store.close()
-    projects.close()
-    rmSync(directory, { recursive: true, force: true })
+    close()
+  }
+})
+
+test('a group can be named after any Bicep file: its parameters get their own folder and it is listed once it has a canvas', async () => {
+  const { files, put, state, save, open, close } = await fixture()
+  try {
+    const model: CanvasModel = { ...newCanvas(), resources: [{ id: 'storage', module: 'avm/res/storage/storage-account', version: '0.33.3', deploymentName: 'storage', position: { x: 0, y: 0 }, params: { name: { mode: 'value', value: 'stdemo' } } }] }
+    const path = 'infra/network.bicep'
+    const saveAt = (target: string, extra: object = {}) => save(model, { path: target, parameterShas: { [parameterFilePath(target, 'default')]: null }, ...extra })
+
+    // Only a .bicep file with a plain name is accepted, and the parameter file must sit in the group's own folder.
+    assert.equal((await saveAt('infra/network.txt')).status, 400)
+    assert.equal((await saveAt('infra/.bicep')).status, 400)
+    assert.equal((await saveAt('infra/net work.bicep')).status, 400)
+    assert.equal((await save(model, { path, parameterShas: { 'infra/parameters/default.bicepparam': null } })).status, 400)
+
+    assert.equal((await saveAt(path)).status, 200)
+    const generated = generateBicep(model, { groupPath: path })
+    const byPath = new Map(state.committed.map(entry => [entry.path, entry]))
+    assert.deepEqual(Array.from(byPath.keys()).sort(), ['.cloudblueprint/groups/infra/network.bicep.canvas.json', 'infra/network.bicep', 'infra/parameters/network/default.bicepparam'])
+    assert.match(byPath.get('infra/parameters/network/default.bicepparam')?.content ?? '', /^using '\.\.\/\.\.\/network\.bicep'$/m)
+    assert.equal(byPath.get('infra/parameters/network/default.bicepparam')?.content, generated.parameterFiles[0].content)
+    assert.match(state.branch, /^refs\/heads\/cloudblueprint\/infra-network-\d{14}-[0-9a-f]{4}$/)
+
+    // Groups in one folder do not share parameter files, and the main group keeps the original layout.
+    assert.equal((await saveAt('infra/storage.bicep')).status, 200)
+    assert.ok(state.committed.some(entry => entry.path === 'infra/parameters/storage/default.bicepparam'))
+    assert.equal((await save(model, { parameterShas: { 'infra/parameters/default.bicepparam': null } })).status, 200)
+    assert.match(state.branch, /^refs\/heads\/cloudblueprint\/infra-\d{14}-[0-9a-f]{4}$/)
+    assert.match(state.committed.find(entry => entry.path === 'infra/parameters/default.bicepparam')?.content ?? '', /^using '\.\.\/main\.bicep'$/m)
+
+    // Merged into the repository: the group is listed because it has a canvas; plain modules are not.
+    put('infra/network.bicep', generated.content)
+    put('.cloudblueprint/groups/infra/network.bicep.canvas.json', byPath.get('.cloudblueprint/groups/infra/network.bicep.canvas.json')?.content ?? '')
+    put('infra/parameters/network/default.bicepparam', generated.parameterFiles[0].content)
+    put('infra/modules.bicep', 'param location string\n')
+    put('main.bicep', 'param location string\n')
+    assert.deepEqual((await (await open()).json()).groups.map((group: { path: string }) => group.path), ['infra/network.bicep', 'main.bicep'])
+    const opened = await (await open(path)).json()
+    assert.deepEqual(opened.parameterFiles.map((file: { path: string; managed: boolean }) => [file.path, file.managed]), [['infra/parameters/network/default.bicepparam', true]])
+    assert.equal(files.has('infra/parameters/default.bicepparam'), false)
+    assert.equal((await open('infra/modules.bicep')).status, 200)
+  } finally {
+    close()
   }
 })

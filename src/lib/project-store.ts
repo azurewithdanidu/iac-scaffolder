@@ -16,6 +16,8 @@ export interface Organization { id: string; name: string; personal: boolean; cre
 export interface OrganizationSummary extends Organization { role: OrganizationRole; projectCount: number }
 export interface OrganizationMember { userId: string; displayName: string; role: OrganizationRole; addedAt: string }
 export interface ProjectMember { userId: string; displayName: string; role: ProjectRole; owner: boolean; addedAt: string }
+// The organization's central landing zone: a project whose repository is the organization's landing zone link, not a project link.
+export interface LandingZoneProject { id: string; name: string; organizationId: string; organizationName: string; role: ProjectRole; owner: boolean }
 export interface AccessibleProject extends Project { role: ProjectRole; owner: boolean; organizationId: string; organizationName: string }
 
 const inviteTtlMs = 72 * 60 * 60 * 1000
@@ -63,7 +65,11 @@ export class ProjectStore {
     if (!(this.db.prepare('PRAGMA table_info(organizations)').all() as Array<{ name: string }>).some(column => column.name === 'github_installation_id')) {
       this.db.exec('ALTER TABLE organizations ADD COLUMN github_installation_id INTEGER')
     }
+    if (!(this.db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>).some(column => column.name === 'kind')) {
+      this.db.exec("ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'standard'")
+    }
     this.db.exec('CREATE INDEX IF NOT EXISTS projects_org_id ON projects(org_id)')
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS projects_one_landing_zone ON projects(org_id) WHERE kind = 'landing-zone'")
     this.backfillPersonalOrganizations()
   }
 
@@ -105,7 +111,7 @@ export class ProjectStore {
   list(userId: string): Project[] {
     return this.db.prepare(`
       SELECT id, name, description, created_at AS createdAt
-      FROM projects WHERE user_id = ? ORDER BY created_at DESC, id
+      FROM projects WHERE user_id = ? AND kind = 'standard' ORDER BY created_at DESC, id
     `).all(userId) as Project[]
   }
 
@@ -146,7 +152,7 @@ export class ProjectStore {
   access(userId: string, projectId: string): AccessibleProject | undefined {
     const project = this.db.prepare(`
       SELECT p.id, p.name, p.description, p.created_at AS createdAt, p.user_id AS ownerId, p.org_id AS organizationId, o.name AS organizationName
-      FROM projects p JOIN organizations o ON o.id = p.org_id WHERE p.id = ?
+      FROM projects p JOIN organizations o ON o.id = p.org_id WHERE p.id = ? AND p.kind = 'standard'
     `).get(projectId) as (Project & { ownerId: string; organizationId: string; organizationName: string }) | undefined
     const role = project ? this.role(userId, projectId) : null
     if (!project || !role) return undefined
@@ -161,7 +167,7 @@ export class ProjectStore {
       JOIN organizations o ON o.id = p.org_id
       LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = @user
       LEFT JOIN organization_members om ON om.organization_id = p.org_id AND om.user_id = @user
-      WHERE p.user_id = @user OR m.user_id = @user OR om.role IN ('owner', 'admin') ORDER BY o.name, p.created_at DESC, p.id
+      WHERE p.kind = 'standard' AND (p.user_id = @user OR m.user_id = @user OR om.role IN ('owner', 'admin')) ORDER BY o.name, p.created_at DESC, p.id
     `).all({ user: userId }) as Array<Omit<AccessibleProject, 'owner'> & { owner: number }>
     return rows.map(row => ({ ...row, owner: row.owner === 1 }))
   }
@@ -285,7 +291,9 @@ export class ProjectStore {
     if (!organization) return 'missing'
     if (organization.personal) return 'personal'
     if (this.db.prepare('SELECT 1 FROM projects WHERE org_id = ?').get(organizationId)) return 'not-empty'
+    const tables = new Set((this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(row => row.name))
     this.db.transaction(() => {
+      if (tables.has('organization_landing_zones')) this.db.prepare('DELETE FROM organization_landing_zones WHERE organization_id = ?').run(organizationId)
       this.db.prepare('DELETE FROM organization_members WHERE organization_id = ?').run(organizationId)
       this.db.prepare('DELETE FROM organization_invites WHERE organization_id = ?').run(organizationId)
       this.db.prepare('DELETE FROM organizations WHERE id = ?').run(organizationId)
@@ -339,7 +347,36 @@ export class ProjectStore {
 
   /** The organisation's own projects, used to show where a project sits. */
   projectsOfOrganization(organizationId: string): Array<{ id: string; name: string }> {
-    return this.db.prepare('SELECT id, name FROM projects WHERE org_id = ? ORDER BY name').all(organizationId) as Array<{ id: string; name: string }>
+    return this.db.prepare("SELECT id, name FROM projects WHERE org_id = ? AND kind = 'standard' ORDER BY name").all(organizationId) as Array<{ id: string; name: string }>
+  }
+
+  // The landing zone is one project per organization, created by an owner. People reach it as project members;
+  // organization owners and admins are admins of it, as of every project.
+  createLandingZoneProject(userId: string, organizationId: string, name: string): LandingZoneProject | 'forbidden' | 'exists' {
+    if (this.organizationRole(userId, organizationId) !== 'owner') return 'forbidden'
+    if (this.landingZoneOf(organizationId)) return 'exists'
+    const id = randomUUID()
+    this.db.prepare("INSERT INTO projects (id, user_id, name, description, created_at, org_id, kind) VALUES (?, ?, ?, '', ?, ?, 'landing-zone')")
+      .run(id, userId, name, new Date().toISOString(), organizationId)
+    return this.landingZone(userId, id) as LandingZoneProject
+  }
+
+  landingZoneOf(organizationId: string): { id: string; name: string } | undefined {
+    return this.db.prepare("SELECT id, name FROM projects WHERE org_id = ? AND kind = 'landing-zone'").get(organizationId) as { id: string; name: string } | undefined
+  }
+
+  landingZone(userId: string, projectId: string): LandingZoneProject | undefined {
+    const row = this.db.prepare(`
+      SELECT p.id, p.name, p.org_id AS organizationId, o.name AS organizationName, p.user_id AS ownerId
+      FROM projects p JOIN organizations o ON o.id = p.org_id WHERE p.id = ? AND p.kind = 'landing-zone'
+    `).get(projectId) as { id: string; name: string; organizationId: string; organizationName: string; ownerId: string } | undefined
+    const role = row ? this.role(userId, projectId) : null
+    return row && role ? { id: row.id, name: row.name, organizationId: row.organizationId, organizationName: row.organizationName, role, owner: row.ownerId === userId } : undefined
+  }
+
+  landingZones(userId: string): LandingZoneProject[] {
+    const ids = this.db.prepare("SELECT id FROM projects WHERE kind = 'landing-zone'").all() as Array<{ id: string }>
+    return ids.flatMap(({ id }) => this.landingZone(userId, id) ?? []).sort((left, right) => left.organizationName.localeCompare(right.organizationName))
   }
 
   close() {

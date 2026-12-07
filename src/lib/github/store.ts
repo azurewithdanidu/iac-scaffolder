@@ -11,6 +11,16 @@ export interface GitHubRepository {
   private: boolean
 }
 
+export interface LandingZoneLink {
+  organizationId: string
+  userId: string
+  githubId: number
+  installationId: number
+  id: number
+  fullName: string
+  private: boolean
+}
+
 export interface Submission {
   number: number
   branch: string
@@ -46,6 +56,11 @@ export class GitHubStore {
         project_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, github_id INTEGER NOT NULL,
         installation_id INTEGER NOT NULL, repository_id INTEGER NOT NULL,
         full_name TEXT NOT NULL, is_private INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS organization_landing_zones (
+        organization_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, github_id INTEGER NOT NULL,
+        installation_id INTEGER NOT NULL, repository_id INTEGER NOT NULL,
+        full_name TEXT NOT NULL, is_private INTEGER NOT NULL, linked_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS project_submissions (
         project_id TEXT NOT NULL, pr_number INTEGER NOT NULL, branch TEXT NOT NULL, group_path TEXT NOT NULL,
@@ -117,6 +132,43 @@ export class GitHubStore {
     } catch {
       // Organization tables are created by the project store.
     }
+  }
+
+  // The organization-level landing zone repository. It is separate from project links and uses the organization's installation.
+  getLandingZoneLink(organizationId: string): LandingZoneLink | null {
+    const row = this.db.prepare(`
+      SELECT organization_id AS organizationId, user_id AS userId, github_id AS githubId, installation_id AS installationId,
+        repository_id AS id, full_name AS fullName, is_private AS isPrivate
+      FROM organization_landing_zones WHERE organization_id = ?
+    `).get(organizationId) as (Omit<LandingZoneLink, 'private'> & { isPrivate: number }) | undefined
+    return row ? { organizationId: row.organizationId, userId: row.userId, githubId: row.githubId, installationId: row.installationId, id: row.id, fullName: row.fullName, private: !!row.isPrivate } : null
+  }
+
+  linkLandingZone(organizationId: string, userId: string, githubId: number, repository: GitHubRepository) {
+    this.db.prepare(`
+      INSERT INTO organization_landing_zones (organization_id, user_id, github_id, installation_id, repository_id, full_name, is_private, linked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(organization_id) DO UPDATE SET user_id = excluded.user_id, github_id = excluded.github_id, installation_id = excluded.installation_id,
+        repository_id = excluded.repository_id, full_name = excluded.full_name, is_private = excluded.is_private, linked_at = excluded.linked_at
+    `).run(organizationId, userId, githubId, repository.installationId, repository.id, repository.fullName, Number(repository.private), new Date().toISOString())
+  }
+
+  unlinkLandingZone(organizationId: string) {
+    this.db.prepare('DELETE FROM organization_landing_zones WHERE organization_id = ?').run(organizationId)
+  }
+
+  openSubmissionCount(projectId: string): number {
+    return (this.db.prepare("SELECT COUNT(*) AS count FROM project_submissions WHERE project_id = ? AND status = 'open'").get(projectId) as { count: number }).count
+  }
+
+  // The installation an organization uses, read without a project. The landing zone reads it and, when none is set yet, fixes it like a first project link does.
+  installationOfOrganization(organizationId: string): number | null {
+    const row = this.db.prepare('SELECT github_installation_id AS id FROM organizations WHERE id = ?').get(organizationId) as { id: number | null } | undefined
+    return row?.id ?? null
+  }
+
+  bindInstallationOfOrganization(organizationId: string, installationId: number) {
+    this.db.prepare('UPDATE organizations SET github_installation_id = ? WHERE github_installation_id IS NULL AND id = ?').run(installationId, organizationId)
   }
 
   getProjectLink(projectId: string) {
