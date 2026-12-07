@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import type { CatalogEntry } from '@/lib/avm/schema'
 import { diffLines } from '@/lib/canvas/diff'
 import { autoArrange } from '@/lib/canvas/layout'
+import { parseModules } from '@/lib/canvas/structure'
 import { previewChanges, type CanvasPreview } from '@/lib/canvas/preview'
 import { generateBicep, moduleDefault } from '@/lib/canvas/generate'
 import { importBicep } from '@/lib/canvas/import'
@@ -185,6 +186,14 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
     change(() => result.model)
     return { changed: result.changed, ignored: result.ignored }
   }
+
+  // A local module the template names is another Bicep file of the repository; it is read when its card is opened.
+  const loadModules = useCallback(async (path: string) => {
+    const response = await fetch(`/api/github/iac?projectId=${encodeURIComponent(group.projectId)}&path=${encodeURIComponent(path)}`, { cache: 'no-store' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.error || `Could not read ${path}.`)
+    return parseModules(data.content)
+  }, [group.projectId])
 
   const ensureDnsVersion = useCallback(() => {
     if (model.dnsZoneModuleVersion) return
@@ -447,7 +456,7 @@ export function CanvasEditor({ group, initial, role, onSubmitted, onClose, onDir
           drafts={codeDrafts} onDraft={setCodeDraft} onApplyTemplate={text => change(current => ({ ...current, customCode: text }))} onApplyParameters={applyParameterCode} />
       ) : (
         <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px]">
-          <IacCanvas model={preview?.model ?? model} selection={preview ? null : selection} issueCounts={preview ? new Map() : issueCounts} disabled={busy || !!preview} marks={preview ?? undefined}
+          <IacCanvas model={preview?.model ?? model} groupPath={group.path} loadModules={loadModules} selection={preview ? null : selection} issueCounts={preview ? new Map() : issueCounts} disabled={busy || !!preview} marks={preview ?? undefined}
             onSelect={next => { setSelection(next); if (next) { setPalette(false); setAssistant(false); setReviewing(false) } }}
             onMove={(id, position) => change(current => id === customNodeId ? { ...current, customPosition: position } : { ...current, resources: current.resources.map(resource => resource.id === id ? { ...resource, position } : resource) })}
             onConnect={connect} />

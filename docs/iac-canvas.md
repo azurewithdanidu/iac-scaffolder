@@ -104,6 +104,13 @@ Groups without a canvas file are imported when opened. Modules previously added 
 CloudBlueprint form appear as cards. All other Bicep is kept exactly as written on a
 **Custom Bicep** card and added after the generated modules.
 
+The modules written in that custom Bicep are drawn on the canvas as read-only cards below the Custom Bicep card, with arrows
+between modules that depend on or read from each other (`dependsOn`, or an output, id or name used as a value). Open a card
+for its source and version, the parameters it is given, its condition, loop and scope, and what it depends on. A local module
+(`./modules/x.bicep`) also shows the modules inside its own file, read from the repository when you open it, and each of those
+opens the same way. These cards are a picture of the code: change the code in **Code** view, or move the module onto the
+canvas by adding it as a resource.
+
 The canvas file records a hash of the template it generated. If the template is later edited
 outside CloudBlueprint, the group warns you and lets you keep the canvas design or start again
 from the current file.

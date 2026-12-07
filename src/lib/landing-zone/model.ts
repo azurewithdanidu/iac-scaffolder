@@ -7,6 +7,9 @@ import { parseTemplate, templateOf } from './template'
 const parameterFilePattern = /^(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.bicepparam$/
 export const isParameterFilePath = (path: string) => path.length <= 1024 && parameterFilePattern.test(path) && path.split('/').every(part => part !== '.' && part !== '..')
 
+// Bicep files the page may read to show what a local module contains. Reading only: they are never written from the landing zone.
+export const isBicepSourcePath = (path: string) => path.length <= 1024 && /^(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.bicep$/.test(path) && path.split('/').every(part => part !== '.' && part !== '..')
+
 export const maxFiles = 150
 export const maxTemplates = 80
 export const maxFileBytes = 256 * 1024

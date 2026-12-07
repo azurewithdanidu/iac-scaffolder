@@ -9,7 +9,8 @@ import type { GitHubStore } from '../github/store'
 import { decideSubmission, pullDecisionSchema, submissionList } from '../github/submissions'
 import type { LandingZoneProject, Organization, OrganizationRole, OrganizationSummary } from '../project-store'
 import { applyParameterEdits } from './parameter-edit'
-import { isParameterFilePath, loadLandingZone, readText, regular } from './model'
+import { parseModules } from '../canvas/structure'
+import { isBicepSourcePath, isParameterFilePath, loadLandingZone, maxFileBytes, readText, regular } from './model'
 
 interface LandingZoneProjects {
   organization(organizationId: string): Organization | undefined
@@ -224,6 +225,27 @@ export function createLandingZoneHandlers(dependencies: {
             ] : [],
           })),
         }, { headers: noStore })
+      } catch (error) {
+        return fail(error)
+      }
+    },
+
+    // The modules of one Bicep file of the repository, so a local module on the page can be opened to show what it contains. Reading only.
+    async source(request: Request, projectId: string) {
+      try {
+        const auth = await authorize(request, false)
+        if (auth.response) return auth.response
+        const path = new URL(request.url).searchParams.get('path') ?? ''
+        if (!isBicepSourcePath(path)) return NextResponse.json({ error: 'Invalid Bicep file path.' }, { status: 400 })
+        const context = await landingZoneContext(auth.user.id, projectId, 'member')
+        if (context.response) return context.response
+        const tree = await context.client.iacTree(context.repository.fullName)
+        const index = indexTree(tree.entries)
+        validatePathAncestors(index, path)
+        const entry = index.get(path)
+        if (!entry || !regular(entry)) return NextResponse.json({ error: `${path} was not found in the repository.` }, { status: 404 })
+        if (entry.size === undefined || entry.size > maxFileBytes) return NextResponse.json({ error: `${path} is too large to show.` }, { status: 413 })
+        return NextResponse.json({ path, modules: parseModules(await readText(context.client, context.repository.id, context.repository.fullName, entry)) }, { headers: noStore })
       } catch (error) {
         return fail(error)
       }
