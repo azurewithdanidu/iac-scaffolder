@@ -89,9 +89,12 @@ test('notifications reach each person once, never the person who acted, and the 
   store.notify(['olivia'], note)
   assert.equal(store.markRead('olivia'), 2)
   assert.equal(store.list('olivia', 2).length, 2)
+})
 
-  // At most 200 are kept for a person.
+test('notifications with the same timestamp retain and list the newest 200 in insertion order', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) })
+  const store = new NotificationStore(':memory:')
+  const note = { kind: 'oidc-request', title: '', body: 'b', link: '/a' }
   for (let index = 0; index < 205; index++) store.notify(['frank'], { ...note, title: `n${index}` })
-  assert.equal(store.list('frank', 500).length, 200)
-  assert.equal(store.list('frank', 1)[0].title, 'n204')
+  assert.deepEqual(store.list('frank', 500).map(item => item.title), Array.from({ length: 200 }, (_, index) => `n${204 - index}`))
 })
