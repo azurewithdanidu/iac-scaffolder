@@ -4,7 +4,7 @@ import type { Granted, OidcRequest } from '../pipelines/store'
 
 // Creates, with the owner's own Azure sign-in, the identity a pipeline request asks for: the app registration, its service principal, the GitHub
 // federated credential and the role assignment. Everything the owner is allowed to do in their tenant is all this can do. Tokens live inside one
-// request and are never stored or logged.
+// request and are never logged.
 
 export interface ProvisioningConfig { clientId: string; clientSecret: string; redirectUri: string; stateSecret: string }
 
@@ -86,14 +86,21 @@ async function token(config: ProvisioningConfig, tenantId: string, form: Record<
   return body
 }
 
-// Exchanges the sign-in code for a Graph token and, with the same sign-in, an Azure Resource Manager token.
-export async function redeemSignIn(config: ProvisioningConfig, tenantId: string, code: string, verifier: string, request: Fetch = fetch): Promise<{ graph: string; arm: string }> {
+export async function redeemSignIn(config: ProvisioningConfig, tenantId: string, code: string, verifier: string, request: Fetch = fetch): Promise<string> {
   const first = await token(config, tenantId, { grant_type: 'authorization_code', code, redirect_uri: config.redirectUri, code_verifier: verifier, scope: graphScope }, request)
   if (tokenTenant(first.access_token as string)?.toLowerCase() !== tenantId.toLowerCase()) {
     throw new ProvisioningError('You signed in to a different tenant than the one the request is for. Sign in with an account of that tenant.', [], 'tenant')
   }
   if (!first.refresh_token) throw new ProvisioningError('Microsoft did not allow the follow-up sign-in for Azure. Try again.', [], 'sign-in')
-  const second = await token(config, tenantId, { grant_type: 'refresh_token', refresh_token: first.refresh_token, scope: armScope }, request)
+  return first.refresh_token
+}
+
+export async function refreshSignIn(config: ProvisioningConfig, tenantId: string, refreshToken: string, request: Fetch = fetch): Promise<{ graph: string; arm: string }> {
+  const first = await token(config, tenantId, { grant_type: 'refresh_token', refresh_token: refreshToken, scope: graphScope }, request)
+  if (tokenTenant(first.access_token as string)?.toLowerCase() !== tenantId.toLowerCase()) {
+    throw new ProvisioningError('You signed in to a different tenant than the one the request is for. Sign in with an account of that tenant.', [], 'tenant')
+  }
+  const second = await token(config, tenantId, { grant_type: 'refresh_token', refresh_token: first.refresh_token ?? refreshToken, scope: armScope }, request)
   return { graph: first.access_token as string, arm: second.access_token as string }
 }
 

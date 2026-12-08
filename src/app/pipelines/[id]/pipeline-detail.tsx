@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, ExternalLink, GitPullRequest } from 'lucide-react'
-import { AppShell } from '@/components/app-shell'
 import { Button } from '@/components/ui/button'
 import type { OidcRequest, Pipeline } from '@/lib/pipelines/store'
 import { IdentityStep } from '../identity-step'
@@ -19,9 +18,9 @@ interface Detail {
   preview: { path: string; content: string } | null
 }
 
-const Row = ({ label, children }: { label: string; children: React.ReactNode }) => <div className="grid grid-cols-[11rem_minmax(0,1fr)] gap-3 py-1.5 text-sm"><dt className="text-slate-500 dark:text-slate-400">{label}</dt><dd className="min-w-0 break-words font-mono text-xs leading-6">{children}</dd></div>
+const Row = ({ label, children }: { label: string; children: React.ReactNode }) => <div className="grid gap-1 py-1.5 text-sm sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)] sm:gap-3"><dt className="text-slate-500 dark:text-slate-400">{label}</dt><dd className="min-w-0 break-words font-mono text-xs leading-6">{children}</dd></div>
 
-export function PipelineDetail({ id }: { id: string }) {
+export function PipelineDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const router = useRouter()
   const [detail, setDetail] = useState<Detail | null>(null)
   const [error, setError] = useState('')
@@ -42,6 +41,7 @@ export function PipelineDetail({ id }: { id: string }) {
     if (!result.ok) { setError(result.error); setCode(result.code ?? ''); return }
     setSaved({ url: result.data.pullRequestUrl, number: result.data.pullRequestNumber })
     load()
+    onChanged()
   }
 
   async function remove() {
@@ -50,14 +50,13 @@ export function PipelineDetail({ id }: { id: string }) {
     if (result.ok) router.replace('/pipelines'); else setError(result.error)
   }
 
-  if (!detail) return <AppShell><main className="px-6 py-8 lg:px-8">{error ? <p role="alert" className="text-sm text-red-700 dark:text-red-400">{error}</p> : <p role="status" className="text-sm text-slate-500">Loading...</p>}</main></AppShell>
+  if (!detail) return <div>{error ? <p role="alert" className="text-sm text-red-700 dark:text-red-400">{error}</p> : <p role="status" className="text-sm text-slate-500">Loading...</p>}</div>
   const { pipeline, request, preview, problems } = detail
   const config = pipeline.config as Record<string, string | string[] | undefined>
   return (
-    <AppShell>
-      <main className="max-w-4xl px-6 py-8 lg:px-8">
+      <div className="min-w-0">
         <Link href="/pipelines" className="inline-flex items-center gap-1 text-sm font-medium text-blue-700 hover:underline dark:text-blue-400"><ArrowLeft aria-hidden="true" className="h-4 w-4" /> Pipelines</Link>
-        <div className="mt-4 flex flex-wrap items-center gap-3"><h1 className="text-3xl font-semibold tracking-tight">{pipeline.name}</h1><Badge kind="pipeline" status={pipeline.status} /></div>
+        <div className="mt-4 flex flex-wrap items-center gap-3"><h2 className="break-words text-2xl font-semibold tracking-tight">{pipeline.name}</h2><Badge kind="pipeline" status={pipeline.status} /></div>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{detail.projectName} · made by {pipeline.createdByName}</p>
         {error && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">{error}{code === 'workflows-permission' && <> See <span className="font-mono">docs/github-app.md</span>.</>}</p>}
         {saved && (
@@ -69,7 +68,7 @@ export function PipelineDetail({ id }: { id: string }) {
         )}
 
         <section className={`${card} mt-6`} aria-labelledby="p-settings">
-          <h2 id="p-settings" className="text-lg font-semibold">What it deploys</h2>
+          <h3 id="p-settings" className="text-lg font-semibold">What it deploys</h3>
           <dl className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
             <Row label="Template">{String(config.bicepPath)}</Row>
             <Row label="Parameters">{config.parametersPath ? String(config.parametersPath) : 'inside the template'}</Row>
@@ -81,11 +80,11 @@ export function PipelineDetail({ id }: { id: string }) {
         </section>
 
         <section className={`${card} mt-6`} aria-labelledby="p-identity">
-          <h2 id="p-identity" className="text-lg font-semibold">Azure identity</h2>
+          <h3 id="p-identity" className="text-lg font-semibold">Azure identity</h3>
           {pipeline.status === 'draft' && detail.canChange && (
             <div className="mt-3">
               {request && <p className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100">Your last request was {request.status}{request.decisionNote ? `: ${request.decisionNote}` : ''}. You can enter IDs you have, or ask again.</p>}
-              <IdentityStep pipelineId={pipeline.id} projectId={pipeline.projectId} branch={String(config.branch)} scopeKind={config.scope === 'subscription' ? 'subscription' : 'resourceGroup'} resourceGroup={String(config.resourceGroup ?? '')} onHave={load} onRequested={requestId => router.push(`/pipelines/requests/${requestId}`)} />
+              <IdentityStep pipelineId={pipeline.id} projectId={pipeline.projectId} branch={String(config.branch)} scopeKind={config.scope === 'subscription' ? 'subscription' : 'resourceGroup'} resourceGroup={String(config.resourceGroup ?? '')} onHave={() => { load(); onChanged() }} onRequested={requestId => router.push(`/pipelines/requests/${requestId}`)} />
             </div>
           )}
           {pipeline.status === 'draft' && !detail.canChange && <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">This pipeline has no Azure identity yet. Its maker adds one.</p>}
@@ -102,7 +101,7 @@ export function PipelineDetail({ id }: { id: string }) {
 
         {(preview || (pipeline.status === 'ready' && problems.length > 0)) && (
           <section className={`${card} mt-6`} aria-labelledby="p-workflow">
-            <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="p-workflow" className="text-lg font-semibold">The workflow</h2>{preview && <CopyButton text={preview.content} />}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 id="p-workflow" className="text-lg font-semibold">The workflow</h3>{preview && <CopyButton text={preview.content} />}</div>
             {preview ? (
               <>
                 <p className="mt-1 break-all font-mono text-xs text-slate-500">{preview.path}</p>
@@ -117,7 +116,6 @@ export function PipelineDetail({ id }: { id: string }) {
           {pipeline.prNumber && pipeline.status !== 'ready' && <Link href={`/projects/${pipeline.projectId}/approvals`} className="inline-flex h-10 items-center rounded-md border border-slate-300 px-4 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">Pull request #{pipeline.prNumber} in Approvals</Link>}
           {(pipeline.status === 'draft' || pipeline.status === 'waiting-for-access') && detail.canChange && <Button variant="outline" onClick={remove}>Delete pipeline</Button>}
         </div>
-      </main>
-    </AppShell>
+      </div>
   )
 }
