@@ -48,11 +48,11 @@ export class NotificationStore {
 
   private prune(userId: string) {
     this.db.prepare('DELETE FROM notifications WHERE user_id = ? AND created_at < ?').run(userId, new Date(Date.now() - keepDays * 86_400_000).toISOString())
-    this.db.prepare('DELETE FROM notifications WHERE user_id = ? AND id NOT IN (SELECT id FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?)').run(userId, userId, keepPerPerson)
+    this.db.prepare('DELETE FROM notifications WHERE user_id = ? AND id NOT IN (SELECT id FROM notifications WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)').run(userId, userId, keepPerPerson)
   }
 
   list(userId: string, limit = 20): Notification[] {
-    return (this.db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?').all(userId, limit) as Array<Record<string, string | null>>)
+    return (this.db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(userId, limit) as Array<Record<string, string | null>>)
       .map(row => ({ id: row.id as string, userId: row.user_id as string, kind: row.kind as string, title: row.title as string, body: row.body as string, link: row.link as string, createdAt: row.created_at as string, readAt: row.read_at }))
   }
 
