@@ -4,8 +4,9 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { signOut } from 'next-auth/react'
-import { Boxes, Building2, ChevronRight, GitPullRequest, Folder, GitBranch, LayoutDashboard, Layers, Menu, Settings, Sparkles, Users, X, LogOut } from 'lucide-react'
+import { Boxes, Building2, ChevronRight, GitPullRequest, Folder, GitBranch, LayoutDashboard, Layers, Menu, Settings, Sparkles, Users, Workflow, X, LogOut } from 'lucide-react'
 import { ThemeToggle } from '@/components/theme-toggle'
+import { TopBar } from '@/components/top-bar'
 import type { OrganizationRole, OrganizationSummary, ProjectRole } from '@/lib/project-store'
 
 export interface ShellProject { id: string; name: string; role: ProjectRole; organizationName?: string }
@@ -50,6 +51,8 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([])
   const [landingZones, setLandingZones] = useState<Array<{ id: string }>>([])
   const [projects, setProjects] = useState<NavProject[]>([])
+  // Requests waiting for this person to decide, shown on the Pipelines item.
+  const [pendingRequests, setPendingRequests] = useState(0)
   // Organizations the person folded away in the menu; remembered between visits.
   const [collapsed, setCollapsed] = useState<string[]>([])
   const guard = (event: React.MouseEvent) => {
@@ -82,6 +85,15 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
     return next
   })
 
+  useEffect(() => {
+    let active = true
+    fetch('/api/oidc-requests', { cache: 'no-store' })
+      .then(response => response.ok ? response.json() : { pending: 0 })
+      .then(data => { if (active) setPendingRequests(typeof data.pending === 'number' ? data.pending : 0) })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
   // The menu item shows only for people who can open a landing zone.
   useEffect(() => {
     let active = true
@@ -112,6 +124,11 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
       <div className="mt-4 flex-1 overflow-y-auto">
         <NavLink href="/projects" icon={Folder} pathname={pathname} onNavigate={guard}><span className="truncate">Projects</span></NavLink>
         <NavLink href="/profile" icon={Sparkles} pathname={pathname} onNavigate={guard}><span className="truncate">Profile and AI</span></NavLink>
+
+        <NavLink href="/pipelines" icon={Workflow} pathname={pathname} onNavigate={guard} exact={false}>
+          <span className="truncate">Pipelines</span>
+          {pendingRequests > 0 && <span aria-label={`${pendingRequests} requests waiting`} className="ml-auto shrink-0 rounded-full bg-red-600 px-1.5 text-[11px] font-semibold text-white">{pendingRequests}</span>}
+        </NavLink>
 
         {landingZones.length > 0 && (
           <NavLink href={landingZones.length === 1 ? `/landing-zones/${landingZones[0].id}` : '/landing-zones'} icon={Layers} pathname={pathname} onNavigate={guard} exact={false}>
@@ -227,7 +244,10 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
         </div>
       )}
 
-      <div className="min-w-0 flex-1">{children}</div>
+      <div className="min-w-0 flex-1">
+        <TopBar canLeave={canLeave} />
+        {children}
+      </div>
     </div>
   )
 }

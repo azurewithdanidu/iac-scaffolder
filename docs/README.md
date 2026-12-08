@@ -18,6 +18,8 @@ description: Local project workspace with Entra External ID and GitHub connectio
 * Rename or delete a project and review AI sharing from its settings page
 * Link a central landing zone repository to an organization and let chosen people change its parameter files
   through pull requests, without access to its Bicep templates (see [Landing zone](landing-zone.md))
+* Build a deployment pipeline from a gallery (build and deploy Bicep with an Azure deployment stack over OpenID Connect) and ask an
+  organization owner for the Azure identity it needs (see [Pipelines](pipelines.md))
 * Connect Claude API and GitHub Copilot accounts, then ask either to propose canvas changes
   with your consent (see [AI connections](ai-connections.md))
 

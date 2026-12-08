@@ -19,12 +19,13 @@ export function OrganizationWorkspace({ organization, role }: { organization: Or
   const isAdmin = role === 'owner' || role === 'admin'
   const [name, setName] = useState(organization.name)
   const [members, setMembers] = useState<OrganizationMember[] | null>(null)
+  const ownerCount = (members ?? []).filter(member => member.role === 'owner').length
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([])
   const [me, setMe] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
-  const [inviteRole, setInviteRole] = useState<'admin' | 'member'>('member')
+  const [inviteRole, setInviteRole] = useState<'owner' | 'admin' | 'member'>('member')
   const [inviteUrl, setInviteUrl] = useState('')
 
   const load = useCallback(async () => {
@@ -127,12 +128,18 @@ export function OrganizationWorkspace({ organization, role }: { organization: Or
                     <p className="text-xs text-slate-500">{roleNames[member.role]}</p>
                   </div>
                   <div className="flex gap-2">
+                    {role === 'owner' && member.role !== 'owner' && (
+                      <Button size="sm" variant="outline" disabled={busy} onClick={() => memberAction('PATCH', { userId: member.userId, role: 'owner' })}>Make owner</Button>
+                    )}
+                    {role === 'owner' && member.role === 'owner' && (
+                      <Button size="sm" variant="outline" disabled={busy} onClick={() => memberAction('PATCH', { userId: member.userId, role: 'admin' })}>{member.userId === me ? 'Step back to admin' : 'Make admin'}</Button>
+                    )}
                     {isAdmin && member.role !== 'owner' && member.userId !== me && (
                       <Button size="sm" variant="outline" disabled={busy} onClick={() => memberAction('PATCH', { userId: member.userId, role: member.role === 'admin' ? 'member' : 'admin' })}>
                         {member.role === 'admin' ? 'Make member' : 'Make admin'}
                       </Button>
                     )}
-                    {member.role !== 'owner' && (isAdmin || member.userId === me) && (
+                    {(member.role !== 'owner' ? (isAdmin || member.userId === me) : role === 'owner' && ownerCount > 1) && (
                       <Button size="sm" variant="outline" disabled={busy} onClick={async () => { if (await memberAction('DELETE', { userId: member.userId }) && member.userId === me) router.replace('/projects') }}>
                         {member.userId === me ? 'Leave' : 'Remove'}
                       </Button>
@@ -147,10 +154,11 @@ export function OrganizationWorkspace({ organization, role }: { organization: Or
               <h3 className="text-sm font-semibold">Invite someone</h3>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <label htmlFor="invite-role" className="sr-only">Role</label>
-                <select id="invite-role" value={inviteRole} onChange={event => setInviteRole(event.target.value as 'admin' | 'member')}
+                <select id="invite-role" value={inviteRole} onChange={event => setInviteRole(event.target.value as 'owner' | 'admin' | 'member')}
                   className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-950">
                   <option value="member">Member</option>
                   <option value="admin">Admin</option>
+                  {role === 'owner' && <option value="owner">Owner</option>}
                 </select>
                 <Button size="sm" disabled={busy} onClick={invite}>Create invite link</Button>
               </div>

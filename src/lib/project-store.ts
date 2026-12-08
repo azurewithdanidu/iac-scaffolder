@@ -11,7 +11,7 @@ export interface Project {
 
 export type ProjectRole = 'admin' | 'developer'
 export type OrganizationRole = 'owner' | 'admin' | 'member'
-export type OrganizationInviteRole = 'admin' | 'member'
+export type OrganizationInviteRole = 'owner' | 'admin' | 'member'
 export interface Organization { id: string; name: string; personal: boolean; createdAt: string }
 export interface OrganizationSummary extends Organization { role: OrganizationRole; projectCount: number }
 export interface OrganizationMember { userId: string; displayName: string; role: OrganizationRole; addedAt: string }
@@ -21,6 +21,7 @@ export interface LandingZoneProject { id: string; name: string; organizationId: 
 export type ProjectKind = 'standard' | 'landing-zone'
 export interface AccessibleProject extends Project { kind: ProjectKind; role: ProjectRole; owner: boolean; organizationId: string; organizationName: string }
 
+const roleRank: Record<OrganizationRole, number> = { member: 0, admin: 1, owner: 2 }
 const inviteTtlMs = 72 * 60 * 60 * 1000
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
@@ -52,7 +53,7 @@ export class ProjectStore {
       );
       CREATE INDEX IF NOT EXISTS organization_members_user_id ON organization_members(user_id);
       CREATE TABLE IF NOT EXISTS organization_invites (
-        token_hash TEXT PRIMARY KEY, organization_id TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+        token_hash TEXT PRIMARY KEY, organization_id TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
         created_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, accepted_by TEXT, accepted_at TEXT
       );
       CREATE TABLE IF NOT EXISTS project_invites (
@@ -60,6 +61,7 @@ export class ProjectStore {
         created_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, accepted_by TEXT, accepted_at TEXT
       );
     `)
+    this.allowOwnerInvites()
     if (!(this.db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>).some(column => column.name === 'org_id')) {
       this.db.exec('ALTER TABLE projects ADD COLUMN org_id TEXT')
     }
@@ -72,6 +74,24 @@ export class ProjectStore {
     this.db.exec('CREATE INDEX IF NOT EXISTS projects_org_id ON projects(org_id)')
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS projects_one_landing_zone ON projects(org_id) WHERE kind = 'landing-zone'")
     this.backfillPersonalOrganizations()
+  }
+
+  // An organization can have several owners, so an invitation can be as owner. Databases created earlier limit invitations to admin or member in the table
+  // itself, which SQLite can only change by rebuilding the table.
+  private allowOwnerInvites() {
+    const table = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'organization_invites'").get() as { sql: string } | undefined
+    if (!table || table.sql.includes("'owner'")) return
+    this.db.transaction(() => {
+      this.db.exec(`
+        ALTER TABLE organization_invites RENAME TO organization_invites_before_owners;
+        CREATE TABLE organization_invites (
+          token_hash TEXT PRIMARY KEY, organization_id TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+          created_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, accepted_by TEXT, accepted_at TEXT
+        );
+        INSERT INTO organization_invites SELECT token_hash, organization_id, role, created_by, created_at, expires_at, accepted_by, accepted_at FROM organization_invites_before_owners;
+        DROP TABLE organization_invites_before_owners;
+      `)
+    })()
   }
 
   // Projects created before organizations existed move into a personal organisation owned by their creator.
@@ -340,9 +360,9 @@ export class ProjectStore {
       const now = new Date().toISOString()
       const current = this.organizationRole(userId, invite.organizationId)
       if (current) {
-        // An invitation as admin promotes a member; it never lowers anyone's role, and the owner stays the owner.
-        if (current !== 'member' || invite.role !== 'admin') return 'already-member' as const
-        this.db.prepare("UPDATE organization_members SET role = 'admin' WHERE organization_id = ? AND user_id = ?").run(invite.organizationId, userId)
+        // An invitation promotes someone to a higher role and never lowers anyone's.
+        if (roleRank[invite.role] <= roleRank[current]) return 'already-member' as const
+        this.db.prepare('UPDATE organization_members SET role = ? WHERE organization_id = ? AND user_id = ?').run(invite.role, invite.organizationId, userId)
       } else {
         this.db.prepare('INSERT INTO organization_members (organization_id, user_id, role, display_name, added_at) VALUES (?, ?, ?, ?, ?)').run(invite.organizationId, userId, invite.role, displayName, now)
       }
@@ -351,12 +371,25 @@ export class ProjectStore {
     })()
   }
 
-  setOrganizationMemberRole(organizationId: string, userId: string, role: OrganizationInviteRole): boolean {
-    return this.db.prepare("UPDATE organization_members SET role = ? WHERE organization_id = ? AND user_id = ? AND role != 'owner'").run(role, organizationId, userId).changes === 1
+  ownerCount(organizationId: string): number {
+    return (this.db.prepare("SELECT COUNT(*) AS count FROM organization_members WHERE organization_id = ? AND role = 'owner'").get(organizationId) as { count: number }).count
+  }
+
+  // An organization has one or more owners, never none: the last owner cannot be demoted or removed.
+  setOrganizationMemberRole(organizationId: string, userId: string, role: OrganizationRole): boolean {
+    return this.db.transaction(() => {
+      const current = this.organizationRole(userId, organizationId)
+      if (!current || (current === 'owner' && role !== 'owner' && this.ownerCount(organizationId) <= 1)) return false
+      return this.db.prepare('UPDATE organization_members SET role = ? WHERE organization_id = ? AND user_id = ?').run(role, organizationId, userId).changes === 1
+    })()
   }
 
   removeOrganizationMember(organizationId: string, userId: string): boolean {
-    return this.db.prepare("DELETE FROM organization_members WHERE organization_id = ? AND user_id = ? AND role != 'owner'").run(organizationId, userId).changes === 1
+    return this.db.transaction(() => {
+      const current = this.organizationRole(userId, organizationId)
+      if (!current || (current === 'owner' && this.ownerCount(organizationId) <= 1)) return false
+      return this.db.prepare('DELETE FROM organization_members WHERE organization_id = ? AND user_id = ?').run(organizationId, userId).changes === 1
+    })()
   }
 
   /** The organisation's own projects, used to show where a project sits. */
@@ -373,6 +406,20 @@ export class ProjectStore {
     this.db.prepare("INSERT INTO projects (id, user_id, name, description, created_at, org_id, kind) VALUES (?, ?, ?, '', ?, ?, 'landing-zone')")
       .run(id, userId, name, new Date().toISOString(), organizationId)
     return this.landingZone(userId, id) as LandingZoneProject
+  }
+
+  // Everyone who can approve changes to a project: its owner, its admins, and the owners and admins of its organization.
+  adminsOfProject(projectId: string): string[] {
+    const rows = this.db.prepare(`
+      SELECT user_id AS id FROM projects WHERE id = @project
+      UNION SELECT user_id FROM project_members WHERE project_id = @project AND role = 'admin'
+      UNION SELECT m.user_id FROM projects p JOIN organization_members m ON m.organization_id = p.org_id WHERE p.id = @project AND m.role IN ('owner', 'admin')
+    `).all({ project: projectId }) as Array<{ id: string }>
+    return rows.map(row => row.id)
+  }
+
+  projectName(projectId: string): string | undefined {
+    return (this.db.prepare('SELECT name FROM projects WHERE id = ?').get(projectId) as { name: string } | undefined)?.name
   }
 
   isLandingZone(projectId: string): boolean {

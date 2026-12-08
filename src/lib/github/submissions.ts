@@ -18,10 +18,16 @@ export interface SubmissionContext {
   role: 'admin' | 'developer'
 }
 
+// What happens around a pull request that was opened through CloudBlueprint, so people can be told about it.
+export interface SubmissionEvents {
+  submitted(info: { projectId: string; number: number; groupPath: string; userId: string; userName: string }): void
+  decided(info: { projectId: string; number: number; groupPath: string; status: 'merged' | 'rejected'; submittedBy: string; decidedByName: string; decidedBy: string }): void
+}
+
 const noCache = { 'Cache-Control': 'no-store' }
 
 export async function decideSubmission(
-  store: GitHubStore, context: SubmissionContext, user: { id: string; name?: string | null }, decision: z.infer<typeof pullDecisionSchema>,
+  store: GitHubStore, context: SubmissionContext, user: { id: string; name?: string | null }, decision: z.infer<typeof pullDecisionSchema>, events?: SubmissionEvents,
 ): Promise<NextResponse> {
   const { projectId, number, action, headSha } = decision
   const submission = store.getSubmission(projectId, number)
@@ -45,6 +51,7 @@ export async function decideSubmission(
     store.decideSubmission(projectId, number, 'rejected', user.id, name)
   }
   await context.client.deleteBranch(context.repository.fullName, submission.branch).catch(() => false)
+  events?.decided({ projectId, number, groupPath: submission.groupPath, status: action === 'merge' ? 'merged' : 'rejected', submittedBy: submission.submittedBy, decidedByName: name, decidedBy: user.id })
   return NextResponse.json({ status: action === 'merge' ? 'merged' : 'rejected' }, { headers: noCache })
 }
 

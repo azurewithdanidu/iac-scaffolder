@@ -1,6 +1,7 @@
 import { getCurrentIdentity } from '../auth'
 import { getAvmCatalog } from '../avm/catalog'
 import { createGitHubHandlers } from './api'
+import { submissionEvents } from '../submission-events'
 import { createInstallationTokens } from './app-auth'
 import { GitHubClient } from './client'
 import { getGitHubConfig } from './config'
@@ -13,6 +14,7 @@ export const githubHandlers = createGitHubHandlers({
   identity: getCurrentIdentity,
   config: getGitHubConfig,
   store: getGitHubStore,
+  events: submissionEvents,
   client: token => new GitHubClient(token),
   installationClient: async (installationId, repositoryName) => {
     const app = getGitHubConfig()?.app

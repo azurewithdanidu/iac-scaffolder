@@ -12,13 +12,13 @@ interface OrganizationRepository {
   organizationMembers(organizationId: string): OrganizationMember[]
   projectsOfOrganization(organizationId: string): Array<{ id: string; name: string }>
   createOrganizationInvite(organizationId: string, role: OrganizationInviteRole, createdBy: string): { token: string; expiresAt: string }
-  setOrganizationMemberRole(organizationId: string, userId: string, role: OrganizationInviteRole): boolean
+  setOrganizationMemberRole(organizationId: string, userId: string, role: OrganizationRole): boolean
   removeOrganizationMember(organizationId: string, userId: string): boolean
 }
 
 const noStore = { 'Cache-Control': 'no-store' }
 const nameSchema = z.object({ name: z.string().trim().min(1).max(100) }).strict()
-const roleSchema = z.enum(['admin', 'member'])
+const roleSchema = z.enum(['owner', 'admin', 'member'])
 const idSchema = z.string().uuid()
 
 export function createOrganizationHandlers(dependencies: {
@@ -92,6 +92,7 @@ export function createOrganizationHandlers(dependencies: {
       if (!isAdmin(auth.role)) return forbidden('Only organization admins can invite people.')
       const parsed = z.object({ role: roleSchema }).strict().safeParse(await bodyOf(request))
       if (!parsed.success) return NextResponse.json({ error: 'Choose a role for the invitation.' }, { status: 400 })
+      if (parsed.data.role === 'owner' && auth.role !== 'owner') return forbidden('Only an owner can invite another owner.')
       const invite = dependencies.store().createOrganizationInvite(organizationId, parsed.data.role, auth.user.id)
       return NextResponse.json({ path: `/join/${invite.token}`, expiresAt: invite.expiresAt, role: parsed.data.role }, { status: 201, headers: noStore })
     },
@@ -102,9 +103,11 @@ export function createOrganizationHandlers(dependencies: {
       const parsed = z.object({ userId: z.string().min(1).max(200), role: roleSchema }).strict().safeParse(await bodyOf(request))
       if (!parsed.success) return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
       const target = dependencies.store().organizationRole(parsed.data.userId, organizationId)
-      if (target === 'owner') return NextResponse.json({ error: 'The owner’s role cannot be changed.' }, { status: 409 })
+      if ((target === 'owner' || parsed.data.role === 'owner') && auth.role !== 'owner') return forbidden('Only an owner can make someone an owner or change an owner’s role.')
       if (parsed.data.userId === auth.user.id && auth.role !== 'owner') return forbidden('Ask another admin to change your role.')
-      if (!dependencies.store().setOrganizationMemberRole(organizationId, parsed.data.userId, parsed.data.role)) return NextResponse.json({ error: 'Member not found.' }, { status: 404 })
+      if (!dependencies.store().setOrganizationMemberRole(organizationId, parsed.data.userId, parsed.data.role)) {
+        return target === 'owner' ? NextResponse.json({ error: 'An organization needs at least one owner. Make someone else an owner first.' }, { status: 409 }) : NextResponse.json({ error: 'Member not found.' }, { status: 404 })
+      }
       return NextResponse.json({ members: dependencies.store().organizationMembers(organizationId) }, { headers: noStore })
     },
     async removeMember(request: Request, organizationId: string) {
@@ -113,10 +116,11 @@ export function createOrganizationHandlers(dependencies: {
       const parsed = z.object({ userId: z.string().min(1).max(200) }).strict().safeParse(await bodyOf(request))
       if (!parsed.success) return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
       if (parsed.data.userId !== auth.user.id && !isAdmin(auth.role)) return forbidden('Only organization admins can remove people.')
-      if (dependencies.store().organizationRole(parsed.data.userId, organizationId) === 'owner') {
-        return NextResponse.json({ error: 'The owner cannot be removed. Delete the organization instead.' }, { status: 409 })
+      const target = dependencies.store().organizationRole(parsed.data.userId, organizationId)
+      if (target === 'owner' && auth.role !== 'owner') return forbidden('Only an owner can remove an owner.')
+      if (!dependencies.store().removeOrganizationMember(organizationId, parsed.data.userId)) {
+        return target === 'owner' ? NextResponse.json({ error: 'An organization needs at least one owner. Make someone else an owner, or delete the organization.' }, { status: 409 }) : NextResponse.json({ error: 'Member not found.' }, { status: 404 })
       }
-      if (!dependencies.store().removeOrganizationMember(organizationId, parsed.data.userId)) return NextResponse.json({ error: 'Member not found.' }, { status: 404 })
       return NextResponse.json({ members: dependencies.store().organizationMembers(organizationId) }, { headers: noStore })
     },
   }

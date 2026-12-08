@@ -12,7 +12,8 @@ description: Configure a GitHub App to link selected repositories to local proje
    The repository picker needs the automatically granted repository **Metadata: read-only**
    permission. To view and save IaC groups, grant **Contents: read and write** for the selected
    repositories. To let CloudBlueprint open pull requests for saved groups, also grant
-   **Pull requests: read and write**. To enable optional repository creation, grant **Repository creation: read and
+   **Pull requests: read and write**. To let CloudBlueprint save a [pipeline](pipelines.md) it also needs
+   **Workflows: read and write**, because GitHub requires that permission to write under `.github/workflows`. To enable optional repository creation, grant **Repository creation: read and
    write** instead of the broader Administration permission. Existing installations and user
    authorizations may need to accept updated permissions.
 4. Enable expiring user access tokens. The app also requests an expiring token during authorization.

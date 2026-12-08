@@ -6,7 +6,7 @@ import { indexTree, maxIacFileBytes, validatePathAncestors } from '../github/api
 import { GitHubApiError, type GitHubClient } from '../github/client'
 import type { GitHubConfig } from '../github/config'
 import type { GitHubStore } from '../github/store'
-import { decideSubmission, pullDecisionSchema, submissionList } from '../github/submissions'
+import { decideSubmission, pullDecisionSchema, submissionList, type SubmissionEvents } from '../github/submissions'
 import type { LandingZoneProject, Organization, OrganizationRole, OrganizationSummary } from '../project-store'
 import { applyParameterEdits } from './parameter-edit'
 import { parseModules } from '../canvas/structure'
@@ -45,6 +45,8 @@ export function createLandingZoneHandlers(dependencies: {
   client: (token: string) => GitHubClient
   // Needs the GitHub App's ID and private key: the landing zone is used by people who did not link the repository.
   installationClient?: (installationId: number, repositoryName: string) => Promise<GitHubClient | null>
+  // Told when a pull request is opened or decided, so the people involved can be notified.
+  events?: SubmissionEvents
 }) {
   function fail(error: unknown) {
     if (error instanceof GitHubApiError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status })
@@ -313,6 +315,7 @@ export function createLandingZoneHandlers(dependencies: {
           projectId, prNumber: pullRequest.number, branch, userId: auth.user.id, userName: auth.user.name || 'Landing zone member',
           groupPath: files.length === 1 ? files[0].path : `${files[0].path} and ${files.length - 1} more`,
         })
+        dependencies.events?.submitted({ projectId, number: pullRequest.number, groupPath: files.length === 1 ? files[0].path : `${files[0].path} and ${files.length - 1} more`, userId: auth.user.id, userName: auth.user.name || 'A landing zone member' })
         return NextResponse.json({ branch, commit, pullRequestUrl: pullRequest.url, pullRequestNumber: pullRequest.number, files: files.map(file => file.path) }, { headers: noStore })
       } catch (error) {
         return fail(error)
@@ -331,7 +334,7 @@ export function createLandingZoneHandlers(dependencies: {
           if (!parsed.success || parsed.data.projectId !== projectId) return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
           const context = await landingZoneContext(auth.user.id, projectId, 'admin')
           if (context.response) return context.response
-          return await decideSubmission(dependencies.github(), context, { id: auth.user.id, name: auth.user.name }, parsed.data)
+          return await decideSubmission(dependencies.github(), context, { id: auth.user.id, name: auth.user.name }, parsed.data, dependencies.events)
         }
         if (request.method !== 'GET') return NextResponse.json({ error: 'Method not allowed.' }, { status: 405 })
         const context = await landingZoneContext(auth.user.id, projectId, 'member')
