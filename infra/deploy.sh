@@ -28,7 +28,8 @@ names = {
   'ENTRA_EXTERNAL_CLIENT_SECRET': 'entra-client-secret', 'GITHUB_APP_SLUG': 'github-app-slug',
   'GITHUB_APP_CLIENT_ID': 'github-app-client-id', 'GITHUB_APP_CLIENT_SECRET': 'github-app-client-secret',
   'GITHUB_TOKEN_ENCRYPTION_SECRET': 'github-token-encryption-secret', 'GITHUB_APP_ID': 'github-app-id',
-  'GITHUB_APP_PRIVATE_KEY': 'github-app-private-key',
+  'GITHUB_APP_PRIVATE_KEY': 'github-app-private-key', 'AZURE_PROVISIONING_CLIENT_ID': 'azure-provisioning-client-id',
+  'AZURE_PROVISIONING_CLIENT_SECRET': 'azure-provisioning-client-secret',
 }
 values = {}
 for line in open(env_file):

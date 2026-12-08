@@ -6,7 +6,7 @@ import { generateBicep } from '../canvas/generate'
 import { canvasPath, canvasSchema, groupFileNamePattern, parameterFileDirectory, parameterFilePath, serializeCanvas } from '../canvas/model'
 import { GitHubApiError, GitHubClient } from './client'
 import type { GitHubConfig } from './config'
-import { decideSubmission, pullDecisionSchema, submissionList } from './submissions'
+import { decideSubmission, pullDecisionSchema, submissionList, type SubmissionEvents } from './submissions'
 import type { GitHubStore } from './store'
 
 const linkSchema = z.object({
@@ -93,6 +93,8 @@ export function createGitHubHandlers(dependencies: {
   installationClient?: (installationId: number, repositoryName: string) => Promise<GitHubClient | null>
   // Module parameter details, so every parameter of a module is declared when a group is saved.
   schema?: (module: string, version: string) => Promise<ModuleSchema>
+  // Told when a pull request is opened or decided, so the people involved can be notified.
+  events?: SubmissionEvents
 }) {
   function fail(error: unknown) {
     if (error instanceof GitHubApiError) return NextResponse.json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, { status: error.status })
@@ -151,6 +153,9 @@ export function createGitHubHandlers(dependencies: {
   }
 
   return {
+    // The linked repository of a project and a client that acts as the app, for features that write to it (pipelines).
+    repositoryContext: linkedRepository,
+
     async status() {
       try {
         const auth = await authorize()
@@ -280,7 +285,7 @@ export function createGitHubHandlers(dependencies: {
           const { projectId } = parsed.data
           const context = await linkedRepository(auth.user.id, projectId, auth.config, 'admin')
           if (context.response) return context.response
-          return await decideSubmission(store, context, { id: auth.user.id, name: auth.user.name }, parsed.data)
+          return await decideSubmission(store, context, { id: auth.user.id, name: auth.user.name }, parsed.data, dependencies.events)
         }
 
         if (request.method !== 'GET') return NextResponse.json({ error: 'Method not allowed.' }, { status: 405 })
@@ -397,6 +402,7 @@ export function createGitHubHandlers(dependencies: {
             }, { status: 502 })
           }
           dependencies.store().recordSubmission({ projectId: parsed.data.projectId, prNumber: pullRequest.number, branch, groupPath: parsed.data.path, userId: auth.user.id, userName: auth.user.name || 'Project member' })
+          dependencies.events?.submitted({ projectId: parsed.data.projectId, number: pullRequest.number, groupPath: parsed.data.path, userId: auth.user.id, userName: auth.user.name || 'A project member' })
           return NextResponse.json({ branch, commit, pullRequestUrl: pullRequest.url, pullRequestNumber: pullRequest.number }, { headers: { 'Cache-Control': 'no-store' } })
         }
 

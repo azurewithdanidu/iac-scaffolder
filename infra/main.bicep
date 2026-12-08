@@ -93,6 +93,9 @@ resource site 'Microsoft.Web/sites@2023-12-01' = {
         { name: 'GITHUB_TOKEN_ENCRYPTION_SECRET', value: '${secretReference}github-token-encryption-secret)' }
         { name: 'GITHUB_APP_ID', value: '${secretReference}github-app-id)' }
         { name: 'GITHUB_APP_PRIVATE_KEY', value: '${secretReference}github-app-private-key)' }
+        // The app owners sign in with to create a pipeline's Azure identity. Without these secrets that option is hidden and owners use the manual steps.
+        { name: 'AZURE_PROVISIONING_CLIENT_ID', value: '${secretReference}azure-provisioning-client-id)' }
+        { name: 'AZURE_PROVISIONING_CLIENT_SECRET', value: '${secretReference}azure-provisioning-client-secret)' }
       ]
     }
   }

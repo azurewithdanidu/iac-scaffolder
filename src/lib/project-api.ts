@@ -135,8 +135,8 @@ interface MemberRepository {
   removeMember(projectId: string, userId: string): boolean
   previewInvite(token: string): { projectName: string; role: 'admin' | 'developer' } | undefined
   acceptInvite(userId: string, displayName: string, token: string): { projectId: string; role: 'admin' | 'developer' } | 'invalid' | 'already-member'
-  previewOrganizationInvite?(token: string): { organizationName: string; role: 'admin' | 'member' } | undefined
-  acceptOrganizationInvite?(userId: string, displayName: string, token: string): { organizationId: string; role: 'admin' | 'member' } | 'invalid' | 'already-member'
+  previewOrganizationInvite?(token: string): { organizationName: string; role: 'owner' | 'admin' | 'member' } | undefined
+  acceptOrganizationInvite?(userId: string, displayName: string, token: string): { organizationId: string; role: 'owner' | 'admin' | 'member' } | 'invalid' | 'already-member'
 }
 
 export function createMemberHandlers(dependencies: {

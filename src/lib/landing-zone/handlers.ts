@@ -8,6 +8,7 @@ import { createProviderAccess } from '../ai/assistant/credentials'
 import { runClaudeAssistant, runCopilotAssistant } from '../ai/assistant/providers'
 import { getAiStore } from '../ai/store'
 import { getVault } from '../ai/vault'
+import { submissionEvents } from '../submission-events'
 import { createLandingZoneHandlers } from './api'
 import { createLandingZoneAssistant } from './assistant'
 
@@ -19,6 +20,7 @@ export const landingZoneHandlers = createLandingZoneHandlers({
   github: getGitHubStore,
   projects: getProjectStore,
   client: token => new GitHubClient(token),
+  events: submissionEvents,
   installationClient: async (installationId, repositoryName) => {
     const app = getGitHubConfig()?.app
     if (!app) return null

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import Database from 'better-sqlite3'
 import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -117,4 +119,70 @@ test('an invitation as admin promotes an existing member or developer and never 
   // Organization admins are already admins of every project, so a project invitation changes nothing for them.
   assert.equal(store.acceptInvite('bob', 'Bob', projectInvite('admin')), 'already-member')
   assert.equal(store.members(project.id).filter(member => member.userId === 'erin').length, 1)
+})
+
+test('an organization has one or more owners, never none, and a database from before owner invitations is upgraded', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'cloudblueprint-owners-'))
+  const path = join(directory, 'db.sqlite')
+  try {
+    // A database written before owners could be invited: invitations are limited to admin or member in the table itself, and one is still waiting.
+    const old = new Database(path)
+    old.exec(`CREATE TABLE organization_invites (
+      token_hash TEXT PRIMARY KEY, organization_id TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+      created_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, accepted_by TEXT, accepted_at TEXT)`)
+    const waiting = 'a-waiting-invitation-token-from-before-0123456789'
+    old.prepare('INSERT INTO organization_invites VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)').run(createHash('sha256').update(waiting).digest('hex'), 'org-old', 'admin', 'alice', new Date().toISOString(), new Date(Date.now() + 3_600_000).toISOString())
+    old.close()
+
+    const store = new ProjectStore(path)
+    assert.deepEqual(store.previewOrganizationInvite(waiting), undefined) // its organization does not exist, but the row survived the rebuild
+    const org = store.createOrganization('alice', 'Alice', 'Contoso')
+    assert.equal(store.ownerCount(org.id), 1)
+    // The last owner can be neither demoted nor removed.
+    assert.equal(store.setOrganizationMemberRole(org.id, 'alice', 'admin'), false)
+    assert.equal(store.removeOrganizationMember(org.id, 'alice'), false)
+
+    // A second owner by invitation, and an admin promoted by invitation.
+    assert.deepEqual(store.acceptOrganizationInvite('bob', 'Bob', store.createOrganizationInvite(org.id, 'owner', 'alice').token), { organizationId: org.id, role: 'owner' })
+    store.acceptOrganizationInvite('carol', 'Carol', store.createOrganizationInvite(org.id, 'admin', 'alice').token)
+    assert.deepEqual(store.acceptOrganizationInvite('carol', 'Carol', store.createOrganizationInvite(org.id, 'owner', 'alice').token), { organizationId: org.id, role: 'owner' })
+    assert.equal(store.ownerCount(org.id), 3)
+    // An invitation never lowers a role.
+    assert.equal(store.acceptOrganizationInvite('bob', 'Bob', store.createOrganizationInvite(org.id, 'admin', 'alice').token), 'already-member')
+    assert.equal(store.organizationRole('bob', org.id), 'owner')
+
+    // Owners can step back or be removed while another owner remains.
+    assert.equal(store.setOrganizationMemberRole(org.id, 'alice', 'admin'), true)
+    assert.equal(store.removeOrganizationMember(org.id, 'carol'), true)
+    assert.equal(store.ownerCount(org.id), 1)
+    assert.equal(store.setOrganizationMemberRole(org.id, 'bob', 'member'), false)
+    assert.equal(store.removeOrganizationMember(org.id, 'bob'), false)
+    assert.equal(store.setOrganizationMemberRole(org.id, 'alice', 'owner'), true)
+    assert.equal(store.setOrganizationMemberRole(org.id, 'nobody', 'owner'), false)
+
+    // The API: only an owner makes owners, and the last owner is protected with a clear message.
+    let user = 'alice'
+    const handlers = createOrganizationHandlers({ configured: () => true, identity: async () => ({ id: user }), store: () => store, origin: () => 'http://x.test' })
+    const send = (method: string, body: unknown) => new Request('http://x.test', { method, headers: { origin: 'http://x.test' }, body: JSON.stringify(body) })
+    store.setOrganizationMemberRole(org.id, 'carol', 'admin')
+    store.acceptOrganizationInvite('carol', 'Carol', store.createOrganizationInvite(org.id, 'admin', 'alice').token)
+    user = 'carol'
+    assert.equal((await handlers.invite(send('POST', { role: 'owner' }), org.id)).status, 403)
+    assert.equal((await handlers.setRole(send('PATCH', { userId: 'dave', role: 'owner' }), org.id)).status, 403)
+    assert.equal((await handlers.setRole(send('PATCH', { userId: 'bob', role: 'admin' }), org.id)).status, 403)
+    assert.equal((await handlers.removeMember(send('DELETE', { userId: 'bob' }), org.id)).status, 403)
+    assert.equal((await handlers.invite(send('POST', { role: 'admin' }), org.id)).status, 201)
+    user = 'alice'
+    assert.equal((await handlers.invite(send('POST', { role: 'owner' }), org.id)).status, 201)
+    assert.equal((await handlers.setRole(send('PATCH', { userId: 'carol', role: 'owner' }), org.id)).status, 200)
+    assert.equal(store.ownerCount(org.id), 3)
+    store.removeOrganizationMember(org.id, 'bob')
+    store.removeOrganizationMember(org.id, 'carol')
+    const refused = await handlers.setRole(send('PATCH', { userId: 'alice', role: 'admin' }), org.id)
+    assert.deepEqual([refused.status, (await refused.json()).error], [409, 'An organization needs at least one owner. Make someone else an owner first.'])
+    assert.equal((await handlers.removeMember(send('DELETE', { userId: 'alice' }), org.id)).status, 409)
+    store.close()
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

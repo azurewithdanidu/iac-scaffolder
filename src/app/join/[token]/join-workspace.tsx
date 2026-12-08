@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 
 export function JoinWorkspace({ token }: { token: string }) {
   const router = useRouter()
-  const [invite, setInvite] = useState<({ kind: 'project'; projectName: string; role: 'admin' | 'developer' } | { kind: 'organization'; organizationName: string; role: 'admin' | 'member' }) | null>(null)
+  const [invite, setInvite] = useState<({ kind: 'project'; projectName: string; role: 'admin' | 'developer' } | { kind: 'organization'; organizationName: string; role: 'owner' | 'admin' | 'member' }) | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -50,7 +50,7 @@ export function JoinWorkspace({ token }: { token: string }) {
           {invite && (
             invite.kind === 'organization' ? (
               <>
-                <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">You were invited to <strong>{invite.organizationName}</strong> as {invite.role === 'admin' ? 'an admin. Admins manage people and can open every project in the organization.' : 'a member. You will see the projects you are added to.'}</p>
+                <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">You were invited to <strong>{invite.organizationName}</strong> as {invite.role === 'owner' ? 'an owner. Owners do everything admins do, decide pipeline access requests, manage the landing zone and can delete the organization.' : invite.role === 'admin' ? 'an admin. Admins manage people and can open every project in the organization.' : 'a member. You will see the projects you are added to.'}</p>
                 <Button className="mt-6 w-full" onClick={accept} disabled={busy}>{busy ? 'Joining...' : 'Join organization'}</Button>
               </>
             ) : (

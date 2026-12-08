@@ -9,7 +9,7 @@ Every project belongs to an organization. Organization roles sit above project r
 
 | Role   | Can do |
 |--------|--------|
-| Owner  | Everything an admin can, plus delete the organization (only when it has no projects) |
+| Owner  | Everything an admin can, plus make others owners, delete the organization (only when it has no projects), link the landing zone repository and decide [pipeline access requests](pipelines.md#owners-decide) |
 | Admin  | Open and manage every project in the organization, invite people, change roles |
 | Member | Create projects (and own them), and see the other projects they are added to, with that project's role |
 
@@ -22,7 +22,7 @@ the organization page to rename it, see its projects and invite admins or member
 own database, not in Entra groups, because people can belong to several organizations and every request
 needs a fast role check. Entra remains the sign-in provider.
 
-An organization can also have one **landing zone**: a project with its own list of people and a central
+An organization has **one or more owners**: an owner can make an admin an owner (or invite someone as an owner) and can step back to admin, but the last owner can be neither demoted nor removed. An organization can also have one **landing zone**: a project with its own list of people and a central
 repository that is linked at organization level. See [Landing zone](./landing-zone.md).
 
 ## Project roles
