@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Background, ConnectionMode, Controls, Handle, MarkerType, Position, ReactFlow, applyNodeChanges,
   type Connection, type Edge, type Node, type NodeChange, type NodeProps,
@@ -9,6 +9,8 @@ import { ruleInfo } from '@/lib/canvas/links'
 import type { CanvasModel } from '@/lib/canvas/model'
 import type { ChangeKind } from '@/lib/canvas/preview'
 import { CustomCodeIcon, moduleIcon } from './canvas/icons'
+import { ModuleNode, moduleCardHeight, moduleCardWidth, moduleExpandedHeight, type LoadModules, type ModuleFlowNode } from './canvas/module-node'
+import { layoutModules, moduleEdges, parseModules } from '@/lib/canvas/structure'
 import '@xyflow/react/dist/style.css'
 
 export const customNodeId = '__custom__'
@@ -46,12 +48,18 @@ const ResourceCard = memo(function ResourceCard({ data, selected }: NodeProps<Ca
   )
 })
 
-const nodeTypes = { card: ResourceCard }
+const nodeTypes = { card: ResourceCard, module: ModuleNode }
+type FlowNode = CardNode | ModuleFlowNode
+// Modules found in the custom Bicep are a picture of that code. They are not part of the design and cannot be selected, moved or linked.
+const detectedPrefix = 'detected:'
 
 export interface CanvasSelection { kind: 'resource' | 'link' | 'custom'; id: string }
 
-export function IacCanvas({ model, selection, issueCounts, disabled, marks, onSelect, onMove, onConnect }: {
+export function IacCanvas({ model, groupPath, loadModules, selection, issueCounts, disabled, marks, onSelect, onMove, onConnect }: {
   model: CanvasModel
+  // The file the design is saved as, and a way to read local modules it names, so the modules found in its custom Bicep can be opened.
+  groupPath: string
+  loadModules?: LoadModules
   selection: CanvasSelection | null
   issueCounts: Map<string, { errors: number; warnings: number }>
   disabled: boolean
@@ -60,8 +68,12 @@ export function IacCanvas({ model, selection, issueCounts, disabled, marks, onSe
   onMove: (id: string, position: { x: number; y: number }) => void
   onConnect: (source: string, target: string) => void
 }) {
-  const derived = useMemo<CardNode[]>(() => {
-    const cards: CardNode[] = model.resources.map(resource => ({
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const detected = useMemo(() => parseModules(model.customCode), [model.customCode])
+  const toggle = useCallback((symbol: string) => setExpanded(current => { const next = new Set(current); if (next.has(symbol)) next.delete(symbol); else next.add(symbol); return next }), [])
+
+  const derived = useMemo<FlowNode[]>(() => {
+    const cards: FlowNode[] = model.resources.map(resource => ({
       id: resource.id,
       type: 'card',
       position: resource.position,
@@ -87,14 +99,30 @@ export function IacCanvas({ model, selection, issueCounts, disabled, marks, onSe
         connectable: false,
         data: { title: 'Custom Bicep', subtitle: `${model.customCode.trim().split('\n').length} lines kept as written`, module: '', errors: issueCounts.get('custom')?.errors ?? 0, warnings: 0, custom: true },
       })
+      const custom = model.customPosition ?? { x: 80, y: 80 + Math.ceil(model.resources.length / 3) * 200 }
+      // Below the custom Bicep card and flowing downward, which fits a canvas that shares the page with the details panel.
+      const { placed } = layoutModules(detected, { origin: { x: custom.x, y: custom.y + 130 }, expanded, collapsedHeight: moduleCardHeight, expandedHeight: moduleExpandedHeight, columnWidth: moduleCardWidth + 40, gap: 28, direction: 'down' })
+      for (const item of detected) {
+        const at = placed.find(entry => entry.symbol === item.symbol) as { x: number; y: number }
+        cards.push({
+          id: `${detectedPrefix}${item.symbol}`, type: 'module', position: { x: at.x, y: at.y }, draggable: false, selectable: false, connectable: false,
+          data: { module: item, templatePath: groupPath, expanded: expanded.has(item.symbol), onToggle: () => toggle(item.symbol), loadModules, origin: 'custom Bicep', direction: 'down' },
+        })
+      }
     }
     return cards
-  }, [model.resources, model.customCode, model.customPosition, selection, issueCounts, marks])
+  }, [model.resources, model.customCode, model.customPosition, selection, issueCounts, marks, detected, expanded, groupPath, loadModules, toggle])
 
-  const [nodes, setNodes] = useState<CardNode[]>(derived)
+  const [nodes, setNodes] = useState<FlowNode[]>(derived)
   useEffect(() => setNodes(derived), [derived])
 
-  const edges = useMemo<Edge[]>(() => model.links.map(link => {
+  const detectedEdges = useMemo<Edge[]>(() => moduleEdges(detected).map(edge => ({
+    id: `${detectedPrefix}${edge.from}->${edge.to}:${edge.kind}`, source: `${detectedPrefix}${edge.from}`, target: `${detectedPrefix}${edge.to}`, selectable: false, focusable: false,
+    style: { stroke: '#64748b', strokeWidth: 1.5, ...(edge.kind === 'dependsOn' ? { strokeDasharray: '5 4' } : {}) }, markerEnd: { type: MarkerType.ArrowClosed, color: '#64748b' },
+    label: edge.kind === 'dependsOn' ? 'depends on' : 'uses outputs', labelStyle: { fontSize: 10, fill: '#475569' }, labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 }, labelBgPadding: [4, 2] as [number, number],
+  })), [detected])
+
+  const edges = useMemo<Edge[]>(() => [...model.links.map(link => {
     const selected = selection?.kind === 'link' && selection.id === link.id
     const errors = issueCounts.get(link.id)?.errors ?? 0
     const change = marks?.links.get(link.id)
@@ -115,7 +143,7 @@ export function IacCanvas({ model, selection, issueCounts, disabled, marks, onSe
       labelBgPadding: [6, 3] as [number, number],
       labelBgBorderRadius: 6,
     }
-  }), [model.links, selection, issueCounts, marks])
+  }), ...detectedEdges], [model.links, selection, issueCounts, marks, detectedEdges])
 
   const select = (id: string) => onSelect(id === customNodeId ? { kind: 'custom', id } : { kind: 'resource', id })
 
@@ -126,18 +154,18 @@ export function IacCanvas({ model, selection, issueCounts, disabled, marks, onSe
         if (disabled || (event.key !== 'Enter' && event.key !== ' ') || !(event.target instanceof HTMLElement)) return
         const node = event.target.closest<HTMLElement>('.react-flow__node')
         const edge = event.target.closest<HTMLElement>('.react-flow__edge')
-        if (node?.dataset.id) select(node.dataset.id)
-        else if (edge?.dataset.id) onSelect({ kind: 'link', id: edge.dataset.id })
+        if (node?.dataset.id) { if (!node.dataset.id.startsWith(detectedPrefix)) select(node.dataset.id) }
+        else if (edge?.dataset.id && !edge.dataset.id.startsWith(detectedPrefix)) onSelect({ kind: 'link', id: edge.dataset.id })
       }}
     >
       <ReactFlow
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
-        onNodesChange={(changes: NodeChange<CardNode>[]) => setNodes(current => applyNodeChanges(changes.filter(change => change.type !== 'remove' && change.type !== 'select'), current))}
-        onNodeDragStop={(_, node) => onMove(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })}
-        onNodeClick={(_, node) => { if (!disabled) select(node.id) }}
-        onEdgeClick={(_, edge) => { if (!disabled) onSelect({ kind: 'link', id: edge.id }) }}
+        onNodesChange={(changes: NodeChange<FlowNode>[]) => setNodes(current => applyNodeChanges(changes.filter(change => change.type !== 'remove' && change.type !== 'select'), current))}
+        onNodeDragStop={(_, node) => { if (!node.id.startsWith(detectedPrefix)) onMove(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) }) }}
+        onNodeClick={(_, node) => { if (!disabled && !node.id.startsWith(detectedPrefix)) select(node.id) }}
+        onEdgeClick={(_, edge) => { if (!disabled && !edge.id.startsWith(detectedPrefix)) onSelect({ kind: 'link', id: edge.id }) }}
         onPaneClick={() => onSelect(null)}
         onConnect={(connection: Connection) => { if (!disabled && connection.source && connection.target) onConnect(connection.source, connection.target) }}
         connectionMode={ConnectionMode.Loose}
@@ -154,6 +182,7 @@ export function IacCanvas({ model, selection, issueCounts, disabled, marks, onSe
         <Background gap={24} size={1} color="#cbd5e1" />
         <Controls showInteractive={false} />
       </ReactFlow>
+      {detected.length > 0 && <p className="pointer-events-none absolute left-3 top-3 z-10 rounded-md bg-white/90 px-2 py-1 text-[11px] text-slate-600 shadow-sm dark:bg-slate-900/90 dark:text-slate-300">{detected.length} module{detected.length === 1 ? '' : 's'} found in the custom Bicep. Open a card for its details; edit them in Code view.</p>}
       {model.resources.length === 0 && !model.customCode.trim() && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8 text-center">
           <div className="rounded-2xl border border-slate-200 bg-white/95 p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900/95">

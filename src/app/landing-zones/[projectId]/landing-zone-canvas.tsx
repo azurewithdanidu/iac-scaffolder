@@ -1,70 +1,75 @@
 'use client'
 
-import { memo, useMemo } from 'react'
-import { Background, Controls, ReactFlow, type Node, type NodeProps } from '@xyflow/react'
-import { moduleIcon } from '@/app/projects/[projectId]/canvas/icons'
-import type { TemplateComponent } from '@/lib/landing-zone/template'
+import { memo, useCallback, useMemo, useState } from 'react'
+import { Background, Controls, MarkerType, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react'
+import { ModuleNode, moduleCardHeight, moduleCardWidth, moduleExpandedHeight, type LoadModules, type ModuleFlowNode } from '@/app/projects/[projectId]/canvas/module-node'
+import { layoutModules, moduleEdges, type ModuleInfo } from '@/lib/canvas/structure'
 import '@xyflow/react/dist/style.css'
 
-export interface CanvasTemplate { path: string; components: TemplateComponent[] }
+export interface CanvasTemplate { path: string; components: ModuleInfo[] }
 
-type CardData = { title: string; subtitle: string; module: string; template: string; active: boolean }
 type LabelData = { path: string; count: number; active: boolean }
-type CardNode = Node<CardData, 'card'>
 type LabelNode = Node<LabelData, 'label'>
-
-const Card = memo(function Card({ data }: NodeProps<CardNode>) {
-  const Icon = moduleIcon(data.module)
-  return (
-    <div className={`w-[230px] rounded-2xl border bg-white px-3.5 py-3 text-left shadow-md dark:bg-slate-900 ${data.active ? 'border-blue-600 ring-2 ring-blue-500/30' : 'border-slate-200 dark:border-slate-700'}`}>
-      <div className="flex items-center gap-3">
-        <span className="rounded-xl bg-blue-50 p-2 text-blue-700"><Icon aria-hidden="true" className="h-5 w-5" /></span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold text-slate-900 dark:text-slate-50">{data.title}</span>
-          <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">{data.subtitle}</span>
-        </span>
-      </div>
-    </div>
-  )
-})
+type FlowNode = ModuleFlowNode | LabelNode
 
 const Label = memo(function Label({ data }: NodeProps<LabelNode>) {
-  return <div className={`rounded-md px-2 py-1 font-mono text-xs ${data.active ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}>{data.path} · {data.count} {data.count === 1 ? 'component' : 'components'}</div>
+  return <div className={`rounded-md px-2 py-1 font-mono text-xs ${data.active ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}>{data.path} · {data.count} {data.count === 1 ? 'module' : 'modules'}</div>
 })
 
-const nodeTypes = { card: Card, label: Label }
-const columns = 4
+const nodeTypes = { module: ModuleNode, label: Label }
+const idOf = (template: string, symbol: string) => `${template}::${symbol}`
 
-// Every component of every template, one band per template. It is a picture of the landing zone: nothing can be moved, connected or deleted.
-export function LandingZoneCanvas({ templates, selected, onSelect }: { templates: CanvasTemplate[]; selected: string | null; onSelect: (templatePath: string | null) => void }) {
-  const nodes = useMemo(() => {
-    const result: Array<CardNode | LabelNode> = []
+// Every module of every template, one band per template, with arrows between modules that depend on or read from each other. Each module opens in
+// place to show what it is given and, for a local module, the modules inside its own file. It is a picture of the Bicep: nothing here can be edited.
+export function LandingZoneCanvas({ templates, selected, onSelect, loadModules }: {
+  templates: CanvasTemplate[]
+  selected: string | null
+  onSelect: (templatePath: string | null) => void
+  loadModules: LoadModules
+}) {
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const toggle = useCallback((id: string) => setExpanded(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next }), [])
+
+  const { nodes, edges } = useMemo(() => {
+    const nodes: FlowNode[] = []
+    const edges: Edge[] = []
     let top = 0
     for (const template of templates) {
       if (!template.components.length) continue
       const active = selected === template.path
-      result.push({ id: `label:${template.path}`, type: 'label', position: { x: 0, y: top }, data: { path: template.path, count: template.components.length, active }, draggable: false, selectable: false })
-      template.components.forEach((component, index) => result.push({
-        id: `${template.path}:${component.symbol}`, type: 'card', draggable: false, selectable: false,
-        position: { x: (index % columns) * 260, y: top + 44 + Math.floor(index / columns) * 90 },
-        data: { title: component.title, subtitle: component.version ? `${component.symbol} · ${component.version}` : component.symbol, module: component.kind === 'avm' ? component.reference.replace(/^br\/public:/, '').replace(/:.*$/, '') : '', template: template.path, active },
-      }))
-      top += 44 + Math.ceil(template.components.length / columns) * 90 + 40
+      nodes.push({ id: `label:${template.path}`, type: 'label', position: { x: 0, y: top }, data: { path: template.path, count: template.components.length, active }, draggable: false, selectable: false })
+      const open = new Set(template.components.filter(item => expanded.has(idOf(template.path, item.symbol))).map(item => item.symbol))
+      const { placed, height } = layoutModules(template.components, { origin: { x: 0, y: top + 44 }, expanded: open, collapsedHeight: moduleCardHeight, expandedHeight: moduleExpandedHeight, columnWidth: moduleCardWidth + 60, gap: 24 })
+      for (const item of template.components) {
+        const at = placed.find(entry => entry.symbol === item.symbol) as { x: number; y: number }
+        nodes.push({
+          id: idOf(template.path, item.symbol), type: 'module', position: { x: at.x, y: at.y }, draggable: false, selectable: false, connectable: false,
+          data: { module: item, templatePath: template.path, expanded: open.has(item.symbol), onToggle: () => toggle(idOf(template.path, item.symbol)), loadModules, active },
+        })
+      }
+      for (const edge of moduleEdges(template.components)) {
+        edges.push({
+          id: `${template.path}::${edge.from}->${edge.to}:${edge.kind}`, source: idOf(template.path, edge.from), target: idOf(template.path, edge.to), selectable: false, focusable: false,
+          label: edge.kind === 'dependsOn' ? 'depends on' : 'uses outputs', style: { stroke: '#64748b', strokeWidth: 1.5, ...(edge.kind === 'dependsOn' ? { strokeDasharray: '5 4' } : {}) },
+          markerEnd: { type: MarkerType.ArrowClosed, color: '#64748b' }, labelStyle: { fontSize: 10, fill: '#475569' }, labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 }, labelBgPadding: [4, 2] as [number, number],
+        })
+      }
+      top += 44 + height + 60
     }
-    return result
-  }, [templates, selected])
+    return { nodes, edges }
+  }, [templates, selected, expanded, toggle, loadModules])
 
   if (!nodes.length) return <p className="rounded-xl border border-dashed border-slate-300 p-6 text-sm text-slate-500 dark:border-slate-700">No modules were found in the landing zone templates.</p>
   return (
-    <div className="h-[420px] overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950" role="img" aria-label="Read-only diagram of the landing zone components">
+    <div className="h-[560px] overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950" aria-label="Read-only diagram of the landing zone modules">
       <ReactFlow
-        nodes={nodes} edges={[]} nodeTypes={nodeTypes} fitView minZoom={0.2}
+        nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.15 }} minZoom={0.2}
         nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} edgesFocusable={false}
-        onNodeClick={(_, node) => onSelect(node.type === 'card' ? (node.data as CardData).template : (node.data as LabelData).path)}
+        onNodeClick={(_, node) => { if (node.type === 'label') onSelect((node.data as LabelData).path); else onSelect((node.data as { templatePath: string }).templatePath) }}
         onPaneClick={() => onSelect(null)}
         proOptions={{ hideAttribution: true }}
       >
-        <Background />
+        <Background gap={24} size={1} color="#cbd5e1" />
         <Controls showInteractive={false} />
       </ReactFlow>
     </div>

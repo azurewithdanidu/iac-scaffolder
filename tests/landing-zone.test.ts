@@ -181,6 +181,7 @@ test('owners link the landing zone repository, and everyone with access changes 
     put('README.md', 'x')
     put('platform/main.bicep', template)
     put('platform/parameters/prod.bicepparam', parameterFile)
+    put('platform/modules/logs.bicep', "module inner 'br/public:avm/res/storage/storage-account:0.14.3' = {\n  name: 'inner'\n  params: { name: 'stlogs' }\n}\n")
     put('platform/parameters/test.bicepparam', parameterFile.replace('vnet-hub', 'vnet-hub-test'))
     const org = w.projects.createOrganization('olivia', 'Olivia', 'Contoso')
     w.projects.acceptOrganizationInvite('adam', 'Adam', w.projects.createOrganizationInvite(org.id, 'admin', 'olivia').token)
@@ -252,6 +253,15 @@ test('owners link the landing zone repository, and everyone with access changes 
     assert.equal(read.files[0].params[0].declared.description, 'Hub network name')
     assert.deepEqual(read.templates[0].components.map((item: { symbol: string }) => item.symbol), ['hub', 'logs'])
     assert.equal(read.files.some((file: { path: string }) => file.path.endsWith('.bicep')), false)
+    // What a local module contains is read on request: Bicep files only, read-only, and only for people with access.
+    const source = (path: string) => handlers.source(new Request(`${origin}/api/landing-zones/${project.id}/source?path=${encodeURIComponent(path)}`), project.id)
+    const inner = await source('platform/modules/logs.bicep')
+    assert.equal(inner.status, 200)
+    assert.deepEqual((await inner.json()).modules.map((item: { symbol: string; kind: string; params: Array<{ name: string }> }) => [item.symbol, item.kind, item.params.map(param => param.name)]), [['inner', 'avm', ['name']]])
+    for (const [path, status] of [['../x.bicep', 400], ['platform/parameters/prod.bicepparam', 400], ['', 400], ['platform/modules/missing.bicep', 404]] as const) assert.equal((await source(path)).status, status, path)
+    user = { id: 'mia', name: 'Mia' }
+    assert.equal((await source('platform/modules/logs.bicep')).status, 404)
+    user = { id: 'dave', name: 'Dave' }
     user = { id: 'adam', name: 'Adam' }
     assert.equal((await call(handlers.read, project.id)).status, 200)
 

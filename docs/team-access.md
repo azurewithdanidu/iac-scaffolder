@@ -13,6 +13,8 @@ Every project belongs to an organization. Organization roles sit above project r
 | Admin  | Open and manage every project in the organization, invite people, change roles |
 | Member | Create projects (and own them), and see the other projects they are added to, with that project's role |
 
+The left menu lists every organization you belong to with the projects you can open under it, including the landing zone. Fold an organization away with its arrow; the menu remembers that, and keeps open the organization of the page you are on. The pages of the project you are in (Overview, Approvals, Repository, Settings) are listed under it.
+
 Each person gets a personal workspace automatically, and projects that existed before organizations were
 moved into their creator's personal workspace. Create more organizations from the Projects page, then use
 the organization page to rename it, see its projects and invite admins or members with a single-use link

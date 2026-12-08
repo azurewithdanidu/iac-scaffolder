@@ -49,8 +49,11 @@ project cannot be deleted from its own settings. Both are done by unlinking on t
 
 ## What you see
 
-* **Components.** The modules each template deploys, read from its `module` statements. Select a template to
-  show only the parameter files that use it. Nothing on this picture can be moved or changed.
+* **Components.** The modules each template deploys, read from its `module` statements, with arrows between modules that
+  depend on or read from each other. Open a module to see its source and version, what it is given, its condition, loop and
+  scope, and what it depends on. A local module (a Bicep file in the repository) also shows the modules inside its own file,
+  loaded when you open it, and each of those opens the same way. Select a template to show only the parameter files that use it.
+  Nothing on this picture can be moved or changed.
 * **Parameter files.** Every `.bicepparam` file in the repository, with the template it uses (from its `using`
   line). Each value shows the description and type the template declares for it.
 

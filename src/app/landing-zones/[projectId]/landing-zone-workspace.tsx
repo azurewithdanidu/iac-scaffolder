@@ -99,6 +99,14 @@ export function LandingZoneWorkspace({ project }: { project: LandingZoneProject 
   const [resetKey, setResetKey] = useState(0)
   const [assistantOpen, setAssistantOpen] = useState(false)
 
+  // A local module on the diagram is another Bicep file of the repository; it is read when its card is opened.
+  const loadModules = useCallback(async (path: string) => {
+    const response = await fetch(`${endpoint}/source?path=${encodeURIComponent(path)}`, { cache: 'no-store' })
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(body.error || `Could not read ${path}.`)
+    return body.modules as TemplateComponent[]
+  }, [endpoint])
+
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
@@ -222,8 +230,8 @@ export function LandingZoneWorkspace({ project }: { project: LandingZoneProject 
           <>
             <section aria-labelledby="lz-components" className="mt-6">
               <h2 id="lz-components" className="text-lg font-semibold">Components</h2>
-              <p className="mb-3 mt-1 text-sm text-slate-600 dark:text-slate-300">The modules each template deploys. Select a template to show only its parameter files.</p>
-              <LandingZoneCanvas templates={data.templates} selected={templateFilter} onSelect={setTemplateFilter} />
+              <p className="mb-3 mt-1 text-sm text-slate-600 dark:text-slate-300">The modules each template deploys, with arrows between modules that depend on or read from each other. Open a module for its details; a local module also shows the modules inside its own file. Select a template to show only its parameter files.</p>
+              <LandingZoneCanvas templates={data.templates} selected={templateFilter} onSelect={setTemplateFilter} loadModules={loadModules} />
             </section>
 
             <section aria-labelledby="lz-parameters" className="mt-8">

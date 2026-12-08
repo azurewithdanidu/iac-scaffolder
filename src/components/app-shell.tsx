@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { signOut } from 'next-auth/react'
-import { Boxes, Building2, GitPullRequest, Folder, GitBranch, LayoutDashboard, Layers, Menu, Settings, Sparkles, Users, X, LogOut } from 'lucide-react'
+import { Boxes, Building2, ChevronRight, GitPullRequest, Folder, GitBranch, LayoutDashboard, Layers, Menu, Settings, Sparkles, Users, X, LogOut } from 'lucide-react'
 import { ThemeToggle } from '@/components/theme-toggle'
 import type { OrganizationRole, OrganizationSummary, ProjectRole } from '@/lib/project-store'
 
@@ -20,6 +20,9 @@ interface AppShellProps {
   canLeave?: () => boolean
 }
 
+// A project the person can open, as listed under its organization.
+interface NavProject { id: string; name: string; kind: 'standard' | 'landing-zone'; organizationId: string }
+const collapsedKey = 'cloudblueprint-collapsed-organizations'
 const roleLabels: Record<OrganizationRole, string> = { owner: 'Owner', admin: 'Admin', member: 'Member' }
 
 function NavLink({ href, icon: Icon, children, pathname, onNavigate, exact = true }: {
@@ -46,6 +49,9 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
   const [open, setOpen] = useState(false)
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([])
   const [landingZones, setLandingZones] = useState<Array<{ id: string }>>([])
+  const [projects, setProjects] = useState<NavProject[]>([])
+  // Organizations the person folded away in the menu; remembered between visits.
+  const [collapsed, setCollapsed] = useState<string[]>([])
   const guard = (event: React.MouseEvent) => {
     if (!canLeave()) { event.preventDefault(); return }
     setOpen(false)
@@ -59,6 +65,22 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
       .catch(() => undefined)
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/projects', { cache: 'no-store' })
+      .then(response => response.ok ? response.json() : { projects: [] })
+      .then(data => { if (active) setProjects(data.projects) })
+      .catch(() => undefined)
+    try { const saved = JSON.parse(window.localStorage.getItem(collapsedKey) ?? '[]'); if (Array.isArray(saved)) setCollapsed(saved.filter(item => typeof item === 'string')) } catch { /* nothing remembered */ }
+    return () => { active = false }
+  }, [])
+
+  const fold = (organizationId: string) => setCollapsed(current => {
+    const next = current.includes(organizationId) ? current.filter(item => item !== organizationId) : [...current, organizationId]
+    try { window.localStorage.setItem(collapsedKey, JSON.stringify(next)) } catch { /* the choice is only not remembered */ }
+    return next
+  })
 
   // The menu item shows only for people who can open a landing zone.
   useEffect(() => {
@@ -79,6 +101,8 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
 
   const isProjectAdmin = project?.role === 'admin'
   const isLandingZoneAdmin = landingZone?.role === 'admin'
+  // The open project's own pages are listed under it in its organization; until the list has loaded they have a section of their own.
+  const projectListed = !!project && projects.some(item => item.id === project.id)
   const nav = (
     <nav aria-label="Main" className="flex h-full flex-col">
       <Link href="/projects" onClick={guard} className="flex items-center gap-2 px-3 py-1 font-semibold">
@@ -95,7 +119,7 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
           </NavLink>
         )}
 
-        {project && (
+        {project && !projectListed && (
           <>
             <SectionLabel>{project.name}</SectionLabel>
             {project.organizationName && <p className="px-3 pb-1 text-xs text-slate-500 dark:text-slate-400">{project.organizationName}</p>}
@@ -119,12 +143,52 @@ export function AppShell({ children, project, landingZone, canLeave = () => true
         {organizations.length > 0 && (
           <>
             <SectionLabel>Organizations</SectionLabel>
-            {organizations.map(organization => (
-              <NavLink key={organization.id} href={`/organizations/${organization.id}`} icon={Building2} pathname={pathname} onNavigate={guard}>
-                <span className="truncate">{organization.name}</span>
-                <span className="shrink-0 text-xs font-normal text-slate-500 dark:text-slate-400">{organization.personal ? 'Personal' : roleLabels[organization.role]}</span>
-              </NavLink>
-            ))}
+            {organizations.map(organization => {
+              const items = projects.filter(item => item.organizationId === organization.id)
+              const holdsOpenProject = !!project && items.some(item => item.id === project.id)
+              const folded = collapsed.includes(organization.id) && !holdsOpenProject
+              return (
+                <div key={organization.id}>
+                  <div className="flex items-center">
+                    <button type="button" aria-expanded={!folded} aria-label={`${folded ? 'Show' : 'Hide'} the projects of ${organization.name}`} onClick={() => fold(organization.id)}
+                      className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"><ChevronRight aria-hidden="true" className={`h-4 w-4 transition-transform ${folded ? '' : 'rotate-90'}`} /></button>
+                    <div className="min-w-0 flex-1">
+                      <NavLink href={`/organizations/${organization.id}`} icon={Building2} pathname={pathname} onNavigate={guard}>
+                        <span className="truncate">{organization.name}</span>
+                        <span className="shrink-0 text-xs font-normal text-slate-500 dark:text-slate-400">{organization.personal ? 'Personal' : roleLabels[organization.role]}</span>
+                      </NavLink>
+                    </div>
+                  </div>
+                  {!folded && (items.length === 0
+                    ? <p className="ml-9 px-3 py-1 text-xs text-slate-500 dark:text-slate-400">No projects</p>
+                    : (
+                      <ul className="ml-4 border-l border-slate-200 pl-2 dark:border-slate-800">
+                        {items.map(item => (
+                          <li key={item.id}>
+                            {project?.id === item.id ? (
+                              <>
+                                <Link href={`/projects/${item.id}`} onClick={guard} className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-50">
+                                  {item.kind === 'landing-zone' ? <Layers aria-hidden="true" className="h-4 w-4 shrink-0" /> : <Folder aria-hidden="true" className="h-4 w-4 shrink-0" />}<span className="truncate">{item.name}</span>
+                                </Link>
+                                <ul className="ml-4 border-l border-slate-200 pl-2 dark:border-slate-800">
+                                  <li><NavLink href={`/projects/${item.id}`} icon={LayoutDashboard} pathname={pathname} onNavigate={guard}><span className="truncate">Overview</span></NavLink></li>
+                                  {isProjectAdmin && <li><NavLink href={`/projects/${item.id}/approvals`} icon={GitPullRequest} pathname={pathname} onNavigate={guard}><span className="truncate">Approvals</span></NavLink></li>}
+                                  {isProjectAdmin && <li><NavLink href={`/projects/${item.id}/repository`} icon={GitBranch} pathname={pathname} onNavigate={guard}><span className="truncate">Repository</span></NavLink></li>}
+                                  <li><NavLink href={`/projects/${item.id}/settings`} icon={Settings} pathname={pathname} onNavigate={guard}><span className="truncate">{isProjectAdmin ? 'Settings and people' : 'Settings'}</span></NavLink></li>
+                                </ul>
+                              </>
+                            ) : (
+                              <NavLink href={`/projects/${item.id}`} icon={item.kind === 'landing-zone' ? Layers : Folder} pathname={pathname} onNavigate={guard} exact={false}>
+                                <span className="truncate" title={item.kind === 'landing-zone' ? `${item.name} (landing zone)` : item.name}>{item.name}</span>
+                              </NavLink>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ))}
+                </div>
+              )
+            })}
           </>
         )}
       </div>
