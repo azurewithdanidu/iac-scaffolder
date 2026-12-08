@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { encode } from 'next-auth/jwt'
 import { authorizeUrl, getProvisioningConfig, newChallenge, provision, ProvisioningError, redeemSignIn, roleAssignmentId, signState, verifyState } from '../src/lib/azure/provisioning'
 import { createProvisioningHandlers } from '../src/lib/azure/provisioning-api'
 import { NotificationStore } from '../src/lib/notifications'
@@ -113,7 +114,7 @@ test('the sign-in is bound to the request, the person and the browser, and expir
   assert.deepEqual(getProvisioningConfig({ AZURE_PROVISIONING_CLIENT_ID: config.clientId, AZURE_PROVISIONING_CLIENT_SECRET: 'x', NEXTAUTH_URL: `${origin}/`, NEXTAUTH_SECRET: config.stateSecret })?.redirectUri, config.redirectUri)
 })
 
-test('the callback creates the identity for the owner who started it, and nothing else gets that far', async () => {
+test('Azure sign-in and identity creation are separate, scoped to the owner and request', async () => {
   const store = new PipelineStore(':memory:')
   const notes = new NotificationStore(':memory:')
   const pipeline = store.createPipeline({ projectId: 'project', name: 'Network', templateId: 'bicep-stack', templateVersion: 1, config: {}, createdBy: 'dave', createdByName: 'Dave' })
@@ -164,7 +165,7 @@ test('the callback creates the identity for the owner who started it, and nothin
   assert.equal(ms.calls.length, 0)
   assert.equal(store.request(request.id)?.status, 'pending')
 
-  // Wrong tenant, refused consent and a refused role leave the request pending with the reason, and can be tried again.
+  // Wrong tenant and refused consent leave the request pending.
   ms = microsoft({ tenant: '88888888-8888-4888-8888-888888888888' })
   assert.equal(where(await callback({ code: 'c', state })), `/pipelines/requests/${request.id}?azure=failed`)
   assert.match(store.request(request.id)?.lastError ?? '', /different tenant/)
@@ -173,21 +174,55 @@ test('the callback creates the identity for the owner who started it, and nothin
   assert.match(store.request(request.id)?.lastError ?? '', /tenant administrator must consent/)
   assert.equal(where(await callback({ error: 'access_denied', state })), `/pipelines/requests/${request.id}?azure=failed`)
   ms = microsoft({ armDenied: true })
-  assert.equal(where(await callback({ code: 'c', state })), `/pipelines/requests/${request.id}?azure=failed`)
+  const ready = await callback({ code: 'c', state })
+  assert.equal(where(ready), `/pipelines/requests/${request.id}?azure=ready`)
+  assert.equal(ms.calls.some(entry => entry.includes('graph.microsoft.com') || entry.includes('management.azure.com')), false)
+  assert.equal(store.request(request.id)?.status, 'pending')
+  const sessionCookie = (ready.headers.get('set-cookie') as string).match(/cb-azure-provisioning-session=[^;]+/)?.[0]
+  assert.ok(sessionCookie)
+  assert.match(ready.headers.get('set-cookie') as string, /cb-azure-provisioning-session=[^;]+; Path=\/api\/azure-provisioning;[^]*Max-Age=300; HttpOnly; SameSite=strict/i)
+  assert.doesNotMatch(sessionCookie, /refresh/)
+  const sessionUrl = `${origin}/api/azure-provisioning/session?requestId=${request.id}`
+  const status = (cookie = sessionCookie) => handlers.session(new Request(sessionUrl, { headers: { cookie } }))
+  const create = (cookie = sessionCookie, requestOrigin = origin) => handlers.create(new Request(sessionUrl, { method: 'POST', headers: { cookie, origin: requestOrigin } }))
+  assert.ok((await (await status()).json()).expires > Date.now())
+  assert.equal((await create(sessionCookie, 'https://other.example')).status, 403)
+  assert.equal((await create(`${sessionCookie}x`)).status, 401)
+  const expired = await encode({ secret: config.stateSecret, maxAge: -60, token: { userId: 'olivia', requestId: request.id, refreshToken: 'refresh' } })
+  assert.equal((await create(`cb-azure-provisioning-session=${expired}`)).status, 401)
+  const another = store.createRequest(newRequest({ purpose: 'dev' }))
+  const anotherUrl = `${origin}/api/azure-provisioning/session?requestId=${another.id}`
+  assert.equal((await (await handlers.session(new Request(anotherUrl, { headers: { cookie: sessionCookie } }))).json()).expires, null)
+  assert.equal((await handlers.create(new Request(anotherUrl, { method: 'POST', headers: { cookie: sessionCookie, origin } }))).status, 401)
+  user = { id: 'oscar', name: 'Oscar' }
+  assert.equal((await create()).status, 401)
+  user = { id: 'olivia', name: 'Olivia' }
+  roles.olivia = 'admin'
+  assert.equal((await create()).status, 404)
+  roles.olivia = 'owner'
+  assert.equal(ms.calls.some(entry => entry.includes('graph.microsoft.com')), false)
+
+  // A provisioning failure is recorded and the short-lived session is cleared.
+  const failed = await create()
+  assert.equal(failed.status, 400)
+  assert.match(failed.headers.get('set-cookie') as string, /cb-azure-provisioning-session=;/)
   assert.match(store.request(request.id)?.lastError ?? '', /Azure refused to assign Owner/)
   assert.equal(store.request(request.id)?.steps.length, 3)
   assert.equal(store.request(request.id)?.status, 'pending')
 
-  // The owner fixes the role and signs in again: the same app is found, the role is assigned, and the request is approved with the identity.
+  // Sign in again, then explicitly create the identity.
   ms = microsoft()
   ms.state.app = { id: 'object-id-1', appId: 'client-id-1' }
-  const done = await callback({ code: 'c', state })
-  assert.equal(where(done), `/pipelines/requests/${request.id}?azure=done`)
-  assert.match(done.headers.get('set-cookie') as string, /cb-azure-provisioning=;/)
+  const retry = await callback({ code: 'c', state })
+  const retryCookie = (retry.headers.get('set-cookie') as string).match(/cb-azure-provisioning-session=[^;]+/)?.[0]
+  assert.ok(retryCookie)
+  const done = await create(retryCookie)
+  assert.equal(done.status, 200)
+  assert.match(done.headers.get('set-cookie') as string, /cb-azure-provisioning-session=;/)
   const approved = store.request(request.id)
   assert.deepEqual([approved?.status, approved?.method, approved?.clientId, approved?.decidedByName, approved?.lastError, approved?.steps.length], ['approved', 'azure', 'client-id-1', 'Olivia', null, 4])
   assert.deepEqual([store.pipeline(pipeline.id)?.status, store.pipeline(pipeline.id)?.azureClientId], ['ready', 'client-id-1'])
   assert.match(notes.list('dave')[0].title, /was approved/)
   // The link cannot be used again.
-  assert.equal(where(await callback({ code: 'c', state })), '/pipelines')
+  assert.equal((await create(retryCookie)).status, 409)
 })

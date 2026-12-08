@@ -9,6 +9,9 @@ description: Deploy Bicep from GitHub Actions with a deployment stack, signing i
 organization owners, the requests waiting for them. **New pipeline** opens the gallery. There is one template today,
 **Bicep: build and deploy**.
 
+Select a pipeline or request to see its details alongside the list. On narrower screens, details appear below the list.
+Each selection also has a link you can bookmark or share with someone who has access.
+
 A pipeline is a GitHub Actions workflow that CloudBlueprint writes to the project's repository as a **pull request**
 (`.github/workflows/cloudblueprint-<name>.yml`). It is approved on the project's **Approvals** page like any other change. Saving a
 pipeline deploys nothing.
@@ -53,11 +56,13 @@ Only **organization owners** decide requests (an organization can have more than
 request). Owners are told in the bell at the top right, see a count on **Pipelines**, and answer on the request page, which shows
 what will be created. The requester sees the answer, and the IDs, on the same request, and their pipeline continues.
 
-* **Approve and create in Azure.** The owner signs in to Azure; CloudBlueprint creates the app registration and service principal, the
-  federated credential and the role assignment with the owner's own rights, and stores the IDs on the request. It needs an Entra
+* **Approve and create in Azure.** The owner signs in to Azure, then selects **Create the identity** within five minutes.
+  CloudBlueprint creates the app registration and service principal, the federated credential and the role assignment with the
+  owner's own rights, and stores the IDs on the request. It needs an Entra
   role that can create app registrations (Application Administrator or Cloud Application Administrator), an Azure role that can
   assign roles at the scope (Owner, User Access Administrator or Role Based Access Control Administrator), and the CloudBlueprint
-  Azure app consented to in the tenant. Tokens are used inside that one request and never stored. If a step fails, the request stays
+  Azure app consented to in the tenant. A refresh token is held in an encrypted, HTTP-only browser cookie for up to five minutes,
+  scoped to that owner and request, and cleared after creation is attempted. If a step fails, the request stays
   pending with what was done and why it stopped, and trying again finds the same app.
 * **Approve with details.** The request page has the commands to create the same things by hand. The owner pastes back the application
   (client) ID. The tenant and subscription must be the ones that were requested.
@@ -71,7 +76,12 @@ Create a **multi-tenant** app registration in Microsoft Entra for CloudBlueprint
 `<site>/api/azure-provisioning/callback`, a client secret, and the delegated permissions **Microsoft Graph `Application.ReadWrite.All`**
 and **Azure Service Management `user_impersonation`**. Set `AZURE_PROVISIONING_CLIENT_ID` and `AZURE_PROVISIONING_CLIENT_SECRET`
 (in Key Vault as `azure-provisioning-client-id` and `azure-provisioning-client-secret` when hosted with `infra/deploy.sh`). Each customer
-tenant's administrator consents to the app once. Without these settings the option is hidden and owners use the manual steps.
+tenant's administrator consents to the app once. Without these settings the page says the button is not set up and owners use the
+manual steps.
+
+`infra/setup-azure-provisioning.sh <site-url> <key-vault-name>` does all of this with the Azure CLI: it creates (or reuses) the app,
+sets the redirect address and both permissions, grants admin consent (skip with `--no-consent`), and stores the ID and a one-year
+secret in the Key Vault. Restart the web app afterwards.
 
 ## GitHub App permission
 
